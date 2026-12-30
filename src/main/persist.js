@@ -19,17 +19,15 @@ const FIELDS = ["id", "no", "file", "name", "lively", "lang", "diskPath", "durat
  * Задание → запись в файл. Идущие и ждущие очереди сохраняются как «в очереди» — при следующем запуске
  * продолжатся. Профиль громкости (тысячи чисел) — отдельным файлом profileFile, в JSON только его путь.
  */
+const savedProfiles = new WeakMap();
 export function serializeJob(job, profileFile) {
   const rec = Object.fromEntries(FIELDS.map((k) => [k, job[k] ?? null]));
   rec.state = ["queued", "running"].includes(job.state) || job.resume ? "queued" : job.state;
   if (job.resume && job.resumeMode) rec.mode = job.resumeMode;
   rec.translation = job.translation ?? null;
   if (job.origProfile && profileFile) {
-    if (!existsSync(profileFile)) {
-      const { m } = job.origProfile;
-      writeFileSync(profileFile, Buffer.from(m.buffer, m.byteOffset, m.byteLength));
-    }
     rec.origProfile = { integrated: job.origProfile.integrated, step: job.origProfile.step, file: profileFile };
+    Object.defineProperty(rec, "profileData", { value: job.origProfile });
   }
   return rec;
 }
@@ -43,8 +41,14 @@ export function deserializeJob(rec) {
   job.origProfile = null;
   const p = rec.origProfile;
   if (p?.file && existsSync(p.file)) {
-    const buf = readFileSync(p.file);
-    job.origProfile = { integrated: p.integrated, step: p.step, m: new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length)) };
+    try {
+      const buf = readFileSync(p.file);
+      if (buf.length && buf.length % Float32Array.BYTES_PER_ELEMENT === 0) {
+        job.origProfile = { integrated: p.integrated, step: p.step,
+          m: new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length)) };
+        savedProfiles.set(job.origProfile, p.file);
+      }
+    } catch { /* повреждение кэша одного видео не должно лишить пользователя всей очереди */ }
   }
   // копии нет на Диске, перевода нет — значит, и делать с видео нечего, кроме как начать заново
   if (job.state === "done" && !job.translation && !job.outputs?.length) job.state = "idle";
@@ -66,7 +70,23 @@ export function loadQueue() {
 export async function saveQueue(records, order) {
   const target = queueFile();
   const tmp = `${target}.tmp`;
-  await writeFile(tmp, JSON.stringify({ version: VERSION, jobs: records, order }));
+  // Профиль записывается один раз. Не опрашиваем диск для сотен уже сохранённых карточек.
+  const chunks = [];
+  for (const [i, rec] of records.entries()) {
+    const profile = rec.profileData;
+    const file = rec.origProfile?.file;
+    if (profile && file && savedProfiles.get(profile) !== file) {
+      try {
+        await writeFile(file, profile.m);
+        savedProfiles.set(profile, file);
+      } catch {
+        rec.origProfile = null;
+      }
+    }
+    chunks.push(JSON.stringify(rec));
+    if (i % 20 === 19) await new Promise((resolve) => setImmediate(resolve));
+  }
+  await writeFile(tmp, `{"version":${VERSION},"jobs":[${chunks.join(",")}],"order":${JSON.stringify(order)}}`);
   await rename(tmp, target);
 }
 

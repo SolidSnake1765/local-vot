@@ -36,6 +36,14 @@ test("готовое видео: туда и обратно — всё на ме
   assert.equal(j.controller, undefined, "служебное этого запуска не сохраняется");
 });
 
+test("Испорченный профиль громкости не сбрасывает очередь", async () => {
+  const damaged = file("bad-profile.f32", "bad");
+  await saveQueue([{ id: "x", origProfile: { file: damaged } }, { id: "y" }], ["x", "y"]);
+  const restored = loadQueue();
+  assert.equal(restored.jobs.length, 2);
+  assert.equal(restored.jobs[0].origProfile, null);
+});
+
 test("идущие и ждущие сохраняются «в очереди»; прерванная пересборка остаётся пересборкой", () => {
   const base = { id: "b", file: "v", name: "v", outputs: [] };
   assert.equal(serializeJob({ ...base, state: "running" }).state, "queued");
