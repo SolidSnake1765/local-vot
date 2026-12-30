@@ -42,15 +42,23 @@ mock.module(src("vot.js"), { namedExports: {
     writeFileSync(`${base}.ru.mp3`, "voice");
     // при явном языке Яндекс заполняет language, только если речь на него не похожа; при auto — всегда
     const detected = opts.lang === "auto" ? world.speech : world.speech === opts.lang ? null : world.speech;
-    return { audio: `${base}.ru.mp3`, subs: null, subsCount: 0, lively: Boolean(opts.lively) && world.speech === "en", detectedLang: detected };
+    return { audio: `${base}.ru.mp3`, subs: null, subsCount: 0, lively: Boolean(opts.lively) && world.speech !== "ar", detectedLang: detected };
   },
 } });
 mock.module(src("media.js"), { namedExports: {
   probe: async () => ({ duration: world.duration, audioCopyable: true, start: 0, audio: { codec: "aac", kbps: 96, channels: 2 }, audioCodec: "aac" }),
-  makeLight: async (_f, light) => { calls.light++; await enter("light", world.lightSec); writeFileSync(light, "x"); },
+  makeLight: async (_f, light, _duration, _p, _s, opts) => {
+    calls.light++;
+    if (world.failLight && !opts.single) throw Object.assign(new Error("AAC interrupted"), { code: "FFMPEG" });
+    await enter("light", world.lightSec); writeFileSync(light, "x"); },
   loudnessProfile: async () => ({ integrated: -20, step: 0.2, m: new Float32Array(4) }), audioOffset: async () => 0,
   analyzeVoice: async () => ({ loudness: -18, segments: [] }), audioKbps: () => 128, videoPlan: () => ({}), mkvPlan: () => ({}),
-  mux: async () => ({}), mixAudio: async () => ({}),
+  mux: async () => ({}), mixAudio: async (_orig, _audio, out, opts) => {
+    if (world.failSave && !opts.single) throw Object.assign(new Error("ffmpeg stopped"), { code: "FFMPEG" });
+    await enter("save", world.saveSec);
+    writeFileSync(out, "mix");
+    return {};
+  },
 } });
 mock.module(src("log.js"), { namedExports: { log: { info() {}, warn() {}, error() {} } } });
 
@@ -78,21 +86,21 @@ beforeEach(() => {
   calls.upload = 0;
 });
 
-test("живые голоса, японская речь → сразу обычные с автоопределением, карточка переключается", async () => {
+test("живые голоса, японская речь → повтор с японским и живыми голосами, карточка переключается", async () => {
   world.speech = "ja";
   const t = await run({ lively: true, lang: "en" });
   assert.equal(t.ok, true, t.error);
-  assert.deepEqual(calls.translate, [{ lively: true, lang: "en" }, { lively: false, lang: "auto" }]);
-  assert.deepEqual([t.job.lively, t.job.lang, t.r.lively, t.r.lang], [false, "auto", false, "auto"]);
-  assert.ok(t.card.some((p) => p.lively === false && p.lang === "auto"), "карточка узнаёт о смене до конца");
-  assert.match(t.card.findLast((p) => p.step === "translate" && p.state === "done").detail, /японский \(автоопределение\)/);
+  assert.deepEqual(calls.translate, [{ lively: true, lang: "en" }, { lively: true, lang: "ja" }]);
+  assert.deepEqual([t.job.lively, t.job.lang, t.r.lively, t.r.lang], [true, "ja", true, "ja"]);
+  assert.ok(t.card.some((p) => p.lively === true && p.lang === "ja"), "карточка узнаёт о смене до конца");
+  assert.match(t.card.findLast((p) => p.step === "translate" && p.state === "done").detail, /японский/);
 });
 
 test("живые голоса, язык назван до конца перевода — то же, без ожидания", async () => {
   Object.assign(world, { speech: "ja", early: true });
   const t = await run({ lively: true, lang: "en" });
   assert.equal(t.ok, true, t.error);
-  assert.deepEqual(calls.translate, [{ lively: true, lang: "en" }, { lively: false, lang: "auto" }]);
+  assert.deepEqual(calls.translate, [{ lively: true, lang: "en" }, { lively: true, lang: "ja" }]);
 });
 
 test("живые голоса, английская речь — один запрос, голоса остаются живыми", async () => {
@@ -100,6 +108,19 @@ test("живые голоса, английская речь — один зап
   assert.equal(t.ok, true, t.error);
   assert.equal(calls.translate.length, 1);
   assert.equal(t.job.lively, true);
+});
+
+test("все восемь языков и автоопределение передают настройку живых голосов", async () => {
+  for (const lang of ["en", "de", "fr", "it", "es", "ja", "zh", "ko", "auto"]) {
+    world.speech = lang === "auto" ? "ko" : lang;
+    const t = await run({ lively: true, lang });
+    assert.equal(t.r?.lively, true, t.error);
+    assert.deepEqual(calls.translate.at(-1), { lively: true, lang });
+  }
+  world.speech = "ar";
+  const t = await run({ lively: true, lang: "ar" });
+  assert.equal(t.r.lively, false);
+  assert.match(t.card.find((p) => p.step === "translate" && p.state === "done").detail, /не вернул живые/);
 });
 
 test("живые голоса, русская речь — «переводить нечего» без второго запроса", async () => {
@@ -194,6 +215,31 @@ test("Google Диск: копия туда и ссылка оттуда; без 
   const t2 = await run({ lively: true, lang: "en" }, { token: "y", store });
   assert.equal(t2.ok, true, t2.error);
   assert.deepEqual(calls.translate.at(-1), { lively: true, lang: "en" });
+});
+
+test("Сбой AAC при подготовке и сохранении — по одному локальному повтору, один перевод", async () => {
+  world.failLight = world.failSave = true;
+  settings.saveAudio = true;
+  try {
+    const t = await run({});
+    assert.equal(t.ok, true, t.error);
+    assert.deepEqual([calls.light, calls.upload, calls.translate.length], [2, 1, 1]);
+    assert.deepEqual(t.card.filter((p) => p.detail?.includes("повтор с меньшей")).map((p) => p.step), ["light", "save"]);
+  } finally {
+    world.failLight = world.failSave = settings.saveAudio = false;
+  }
+});
+
+test("Два одноимённых видео параллельно получают разные пути", async () => {
+  settings.saveAudio = true;
+  world.saveSec = 0.1;
+  try {
+    const file = path.join(root, "same.mp4");
+    writeFileSync(file, "test");
+    const results = await Promise.all([run({ file }), run({ file })]);
+    assert.ok(results.every((r) => r.ok));
+    assert.equal(new Set(results.flatMap((r) => r.r.outputs)).size, 4);
+  } finally { settings.saveAudio = false; }
 });
 
 test.after(() => rmSync(root, { recursive: true, force: true }));

@@ -1,12 +1,13 @@
 // Одно задание перевода: видео → облегчённая копия → Диск → перевод Яндекса →
 // убрать файл с Диска → сохранить результат рядом с видео (или в выбранную папку).
 import { existsSync, mkdirSync } from "node:fs";
-import { copyFile, mkdir, rm, stat, statfs } from "node:fs/promises";
+import { copyFile, mkdir, rename, rm, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 import * as disk from "./yadisk.js";
 import { translate } from "./vot.js";
 import { analyzeVoice, audioKbps, audioOffset, loudnessProfile, makeLight, mixAudio, mkvPlan, mux, probe, videoPlan } from "./media.js";
-import { detectedName, langName, LIVELY_LANG } from "./languages.js";
+import { detectedName, langName, SOURCE_LANGS } from "./languages.js";
+import { phaseEstimate } from "./estimate.js";
 import { workRoot } from "./paths.js";
 import { log } from "./log.js";
 import { limiter, workPool } from "./limit.js";
@@ -30,7 +31,7 @@ export const wakeDiskTurn = () => diskTurn.wake();
 // загружен, поэтому уже начатые загрузки «бронируют» свой объём, а проверка идёт по одной (spaceCheck),
 // чтобы два видео не увидели одно и то же свободное место.
 const spaceCheck = limiter(1);
-let reservedOnDisk = 0;
+const reservedByCloud = new Map();
 
 // Диск отказал в загрузке из-за месячного лимита (см. uploadLimitError в yadisk.js) — остальные видео очереди
 // с тем же входом сразу получают ту же ошибку, а не читают зря гигабайты на облегчённую копию. Ненадолго:
@@ -66,12 +67,13 @@ export const STEPS = [
 ];
 
 /** «имя [RU].mkv» → «имя [RU] (2).mkv», если такой файл уже есть. */
-function freePath(p) {
-  if (!existsSync(p)) return p;
+const claimed = new Set();
+function unusedPath(p) {
+  if (!claimed.has(p.toLowerCase()) && !existsSync(p)) return p;
   const { dir, name, ext } = path.parse(p);
   for (let i = 2; ; i++) {
     const candidate = path.join(dir, `${name} (${i})${ext}`);
-    if (!existsSync(candidate)) return candidate;
+    if (!claimed.has(candidate.toLowerCase()) && !existsSync(candidate)) return candidate;
   }
 }
 
@@ -107,6 +109,13 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
     emit({ step: stepId, ...patch });
   };
 
+  const reserved = [];
+  function freePath(p) {
+    const file = unusedPath(p);
+    reserved.push(file.toLowerCase());
+    claimed.add(file.toLowerCase());
+    return file;
+  }
   let releaseDisk = null;
   try {
     let result, lively, lang;
@@ -130,6 +139,7 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
         await uploadCopy(job, work, st, step, signal, makeDiskRoom, lightTurn);
       }
       ({ result, lively, lang } = await translateOnce(job, work, st, token, step, emit, signal));
+      step("save", { state: "active", detail: "Анализируем звук перевода" });
       job.translation = await keepTranslation(job, result, lively, lang, signal);
       result = job.translation;
     }
@@ -149,8 +159,8 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
         : "Для этого видео ничего не отмечено в «Сохранить». Перевод получен: отметьте нужное и нажмите «Пересобрать видео» — Яндекс заново не понадобится.");
     }
     const outDir = options.outputDir || path.dirname(file);
-    mkdirSync(outDir, { recursive: true });
-    const srcSize = (await stat(file)).size;
+    await mkdir(outDir, { recursive: true });
+    const srcSize = options.saveVideo ? (await stat(file)).size : 0;
     // видео копируется без перекодирования — итог весит примерно как исходник
     await ensureSpace(outDir, (options.saveVideo ? srcSize * 1.02 : 0) + 100 * MB,
       options.saveVideo ? "для видео с переводом" : "для файлов перевода");
@@ -161,9 +171,12 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
     let saveNote = "";
     const notes = []; // в каком формате сохранили и почему — в подпись шага
     // звук оригинала (кодек, битрейт, каналы): дорожку с переводом кодируем не хуже него
-    const src = await probe(file, signal);
+    const src = options.saveVideo || options.saveAudio ? await probe(file, signal) : {};
     const mixOpts = { ...options, origLoudness: job.origLoudness ?? null, origProfile: job.origProfile ?? null,
       voiceAnalysis: result.analysis, origInfo: src.audio, origOffset: job.origOffset ?? 0 };
+    const saveMix = (out, label) => retryMedia(step, "save", signal, (single) =>
+      withSaveProgress(out, (single ? "Повтор · " : "") + label, null, step, (onP) =>
+        mixAudio(origAudio(job), result.audio, out, { ...mixOpts, single }, job.duration, onP, signal)));
     try {
       // звуковую дорожку — первой: видео потом берёт её готовой, без второго кодирования того же звука
       let premixed = null;
@@ -173,8 +186,7 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
         // звук оригинала — из копии, сделанной вместе с облегчённой (не читаем заново гигабайты видео)
         pending = freePath(path.join(outDir, `${name} [${tag}].m4a`));
         const out = pending;
-        const { autoGainDb } = await withSaveProgress(out, "Собираем звуковую дорожку", null, step, (onP) =>
-          mixAudio(origAudio(job), result.audio, out, mixOpts, job.duration, onP, signal));
+        const { autoGainDb } = await saveMix(out, options.saveVideo ? "1/2 · Звуковая дорожка" : "Звуковая дорожка");
         saveNote = describeMix(options, autoGainDb);
         voiceCodec = "aac";
         outputs.push(pending);
@@ -193,14 +205,13 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
         // как раньше: сведение прямо при сборке видео
         if (!premixed && plan.voice === "aac" && typeof origAudio(job) !== "string") {
           const mix = path.join(work, "mix.m4a");
-          await withSaveProgress(mix, "Собираем звук", null, step, (onP) =>
-            mixAudio(origAudio(job), result.audio, mix, mixOpts, job.duration, onP, signal));
+          await saveMix(mix, "1/2 · Звук");
           premixed = mix;
         }
         const build = (p) => {
           pending = freePath(path.join(outDir, `${name} [${tag}].${p.ext}`));
           const out = pending;
-          return withSaveProgress(out, "Собираем видео", srcSize, step, (onP) =>
+          return withSaveProgress(out, premixed || options.saveAudio ? "2/2 · Видео" : "Видео", srcSize, step, (onP) =>
             mux(file, result.audio, options.embedSubs ? result.subs : null, out, { ...mixOpts, premixed }, job.duration, onP,
               signal, p));
         };
@@ -208,7 +219,7 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
         try {
           built = await build(plan);
         } catch (e) {
-          if (signal?.aborted || plan.ext === "mkv" || diskFullError(e)) throw e;
+          if (signal?.aborted || plan.ext === "mkv" || e.code === "MEDIA_IO" || diskFullError(e)) throw e;
           log.warn(`видео #${job.no}`, `.${plan.ext} не собрался — повтор в MKV`, e);
           await rm(pending, { force: true });
           plan = mkvPlan(`${plan.ext.toUpperCase()} не принял картинку или звук этого видео`);
@@ -231,12 +242,14 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
           + (options.fastAudio && voiceCodec === "aac" ? ", быстрое кодирование" : ""));
       }
       if (options.saveVoice) {
+        step("save", { detail: "Записываем голос перевода", progress: null });
         pending = freePath(path.join(outDir, `${name} [${tag}, голос].mp3`));
         await copyFile(result.audio, pending);
         outputs.push(pending);
       }
       // субтитры уже легли рядом с видео — второй такой же файл не нужен
       if (options.saveSubs && result.subs && !outputs.some((p) => p.toLowerCase().endsWith(".srt"))) {
+        step("save", { detail: "Записываем субтитры", progress: null });
         pending = freePath(path.join(outDir, `${name} [RU].srt`));
         await copyFile(result.subs, pending);
         outputs.push(pending);
@@ -249,9 +262,10 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
     step("save", { state: "done", detail: [saveNote, ...notes].filter(Boolean).join(" · ") });
     return { outputs, lively, lang };
   } catch (e) {
-    if (current) emit({ step: current, state: "error", detail: e.message });
+    if (current) emit({ step: current, state: signal?.aborted ? "cancelled" : "error", detail: signal?.aborted ? "Отменено" : e.message });
     throw e;
   } finally {
+    for (const key of reserved) claimed.delete(key);
     releaseDisk?.();
     rm(work, { recursive: true, force: true }).catch(() => {}); // не ждём: окно и очередь не должны стоять
   }
@@ -284,16 +298,24 @@ export function origAudio(job) {
  */
 async function keepTranslation(job, result, lively, lang, signal) {
   const dir = translationCacheDir(job.id);
-  await rm(dir, { recursive: true, force: true });
+  const analysis = await analyzeVoice(result.audio, signal);
+  signal?.throwIfAborted();
   await mkdir(dir, { recursive: true });
-  const audio = path.join(dir, "voice.ru.mp3");
-  await copyFile(result.audio, audio);
-  let subs = null;
-  if (result.subs) {
-    subs = path.join(dir, "subs.ru.srt");
-    await copyFile(result.subs, subs);
+  const stem = path.basename(path.dirname(result.audio));
+  const audio = path.join(dir, `${stem}.ru.mp3`);
+  const subs = result.subs ? path.join(dir, `${stem}.ru.srt`) : null;
+  // Обе папки на одном диске. Прежняя дорожка остаётся рабочей до успешного переноса.
+  await rename(result.audio, audio);
+  if (subs) {
+    try { await rename(result.subs, subs); }
+    catch (e) {
+      await rm(audio, { force: true }).catch(() => {});
+      throw e;
+    }
   }
-  const analysis = await analyzeVoice(audio, signal);
+  for (const old of [job.translation?.audio, job.translation?.subs]) {
+    if (old && path.dirname(old) === dir && old !== audio && old !== subs) rm(old, { force: true }).catch(() => {});
+  }
   return { audio, subs, subsCount: result.subsCount, lively, lang, analysis };
 }
 
@@ -308,6 +330,7 @@ async function keepTranslation(job, result, lively, lang, signal) {
 async function withSaveProgress(out, label, expectedBytes, step, run) {
   const t0 = Date.now();
   let p = 0;
+  const estimate = phaseEstimate();
   let lastBytes = 0;
   // размер файла узнаём асинхронно: на занятом записью жёстком диске ответ может идти долго,
   // а программа в это время не должна стоять
@@ -322,18 +345,18 @@ async function withSaveProgress(out, label, expectedBytes, step, run) {
     lastBytes = bytes;
     const elapsed = (Date.now() - t0) / 1000;
     const speed = bytes / Math.max(0.001, elapsed);
-    const eta = p > 0.02 ? Math.ceil((elapsed * (1 - p)) / p) : null;
+    const { progress, eta } = estimate(p);
     step("save", {
-      progress: p,
-      detail: [`${label} · ${Math.round(p * 100)}%`,
+      progress,
+      detail: [`${label} · ${Math.floor(progress * 100)}%`,
         expectedBytes === null ? "" : `${size(bytes)} из ~${size(expectedBytes)}`,
         expectedBytes === null || elapsed < 3 ? "" : `${(speed / MB).toFixed(speed < 10 * MB ? 1 : 0)} МБ/с`,
-        eta !== null ? `осталось ~${fmtSec(eta)}` : ""].filter(Boolean).join(" · "),
+        progress >= 0.97 ? "Завершаем запись" : eta !== null ? `до конца этапа ~${fmtSec(eta)}` : `прошло ${fmtSec(Math.floor(elapsed))}`].filter(Boolean).join(" · "),
     });
   };
-  const timer = setInterval(tick, 1000);
+  const timer = setInterval(tick, 400);
   try {
-    step("save", { progress: 0, detail: `${label} · готовим звук` });
+    step("save", { progress: 0, detail: `${label} · подготовка` });
     return await run((x) => { p = x; });
   } finally {
     finished = true;
@@ -379,7 +402,21 @@ async function ensureSpace(dir, needed, what) {
 function diskFullError(e) {
   if (!/ENOSPC|No space left|not enough space|недостаточно места/i.test(`${e.code ?? ""} ${e.message}`)) return null;
   return new Error("На диске закончилось место во время сохранения. Недособранный файл удалён. "
-    + "Выберите папку на другом диске в настройках «Куда» или освободите место и нажмите «Перевести заново».");
+    + "Выберите папку на другом диске в настройках «Куда» или освободите место. Если перевод получен, нажмите «Пересобрать видео».");
+}
+
+// Один локальный повтор с меньшей нагрузкой. Не повторяем отмену, ошибки места или доступа.
+async function retryMedia(step, phase, signal, run) {
+  try {
+    return await run(false);
+  } catch (e) {
+    if (signal?.aborted || e.code !== "FFMPEG" || diskFullError(e)) throw e;
+    log.warn("ffmpeg", "Сбой обработки звука, повтор одним процессом", e);
+    step(phase, { detail: "Сбой FFmpeg · повтор с меньшей нагрузкой", progress: null });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    signal?.throwIfAborted();
+    return run(true);
+  }
 }
 
 /** Облегчённая копия и загрузка её на Диск (st — см. runJob); заполняет job.diskPath и job.duration. */
@@ -389,33 +426,36 @@ async function uploadCopy(job, work, st, step, signal, makeDiskRoom = null, ligh
     step("upload", { state: "active", detail: "" });
     throw uploadBlock.error;
   }
-  step("light", { state: "active", detail: "Проверяем видео" });
-  const { duration, audioCopyable, start, audio } = await probe(job.file, signal);
-  job.duration = duration;
-  // переводчик Яндекса берёт видео не длиннее 4 часов (выяснил пользователь, 15.10) — не тратим чтение
-  // исходника и месячный лимит загрузки Диска на то, что всё равно не переведётся
-  if (duration > MAX_DURATION_SEC) {
-    const len = `${Math.floor(duration / 3600)} ч ${Math.round((duration % 3600) / 60)} мин`;
-    throw new Error(`Видео длиннее 4 часов (${len}) — переводчик Яндекса такие не берёт. `
-      + "Можно разрезать его на части и перевести каждую.");
-  }
-  log.info(`видео #${job.no}`, `исходник: ${Math.round(duration)} с, ${size((await stat(job.file)).size)}, `
-    + `звук ${audio.codec} ${audio.kbps ?? "?"} кбит/с ${audio.channels} кан.`);
-  // облегчённая копия ≈ звук + чёрный кадр: ~20–40 КБ на секунду видео; копия звука оригинала — столько же
-  await ensureSpace(work, duration * 80_000 + 50 * MB, "для временной облегчённой копии");
   const light = path.join(work, "light.mp4");
   const origOut = origAudioPath(job.id);
-  mkdirSync(path.dirname(origOut), { recursive: true });
-  // задержка звука относительно картинки (читает только начало файла): копия звука её теряет — облегчённая
-  // копия и сведение возвращают её сами
-  job.origOffset = await audioOffset(job.file, start, signal);
   const releaseDisk = await waitDiskTurn(step, "light", signal, lightTurn);
+  let writing = false;
   try {
-    step("light", { state: "active", detail: "0%" });
-    await makeLight(job.file, light, duration, (p) => step("light", { progress: p, detail: `${Math.round(p * 100)}%` }), signal,
-      { copyAudio: audioCopyable, origOut, audio, origOffset: job.origOffset });
+    step("light", { state: "active", detail: "Проверяем видео" });
+    const { duration, audioCopyable, start, audio } = await probe(job.file, signal);
+    job.duration = duration;
+    // переводчик Яндекса берёт видео не длиннее 4 часов (выяснил пользователь, 15.10) — не тратим чтение
+    // исходника и месячный лимит загрузки Диска на то, что всё равно не переведётся
+    if (duration > MAX_DURATION_SEC) {
+      const len = `${Math.floor(duration / 3600)} ч ${Math.round((duration % 3600) / 60)} мин`;
+      throw new Error(`Видео длиннее 4 часов (${len}) — переводчик Яндекса такие не берёт. `
+        + "Можно разрезать его на части и перевести каждую.");
+    }
+    log.info(`видео #${job.no}`, `исходник: ${Math.round(duration)} с, ${size((await stat(job.file)).size)}, `
+      + `звук ${audio.codec} ${audio.kbps ?? "?"} кбит/с ${audio.channels} кан.`);
+    // облегчённая копия ≈ звук + чёрный кадр: ~20–40 КБ на секунду видео; копия звука оригинала — столько же
+    await ensureSpace(work, duration * 80_000 + 50 * MB, "для временной облегчённой копии");
+    mkdirSync(path.dirname(origOut), { recursive: true });
+    // задержка звука относительно картинки (читает только начало файла): копия звука её теряет — облегчённая
+    // копия и сведение возвращают её сами
+    job.origOffset = await audioOffset(job.file, start, signal);
+    writing = true;
+    await retryMedia(step, "light", signal, (single) =>
+      makeLight(job.file, light, duration, (p, label = "Готовим копию") => step("light", {
+        progress: p, detail: `${single ? "Повтор · " : ""}${label} · ${Math.floor(p * 100)}%`,
+      }), signal, { copyAudio: audioCopyable, origOut, audio, origOffset: job.origOffset, single }));
   } catch (e) {
-    await rm(origOut, { force: true }).catch(() => {});
+    if (writing) await rm(origOut, { force: true }).catch(() => {});
     throw diskFullError(e) ?? e;
   } finally {
     releaseDisk(); // исходник прочитан — диск свободен для следующего видео
@@ -423,9 +463,9 @@ async function uploadCopy(job, work, st, step, signal, makeDiskRoom = null, ligh
   // громкость оригинала меряем по копии его звука без изменений (в облегчённой копии он сжат для Яндекса):
   // читать её — секунды, в отличие от многогигабайтного исходника; нужна для автоподстройки громкости
   // перевода — и общая, и во времени (подстройка смотрит, насколько громок оригинал там, где звучит перевод)
-  step("light", { detail: "Измеряем громкость" });
+  step("light", { progress: null, detail: "Измеряем громкость" });
   job.origProfile = await loudnessProfile(origOut, signal);
-  rm(profilePath(job.id), { force: true }).catch(() => {}); // сохранённый для списка профиль прежней копии устарел
+  await rm(profilePath(job.id), { force: true }).catch(() => {}); // сохранённый для списка профиль прежней копии устарел
   job.origLoudness = job.origProfile?.integrated ?? null;
   step("light", { state: "done", detail: job.origLoudness !== null ? `Громкость оригинала ${job.origLoudness.toFixed(1)} LUFS` : "" });
 
@@ -434,8 +474,9 @@ async function uploadCopy(job, work, st, step, signal, makeDiskRoom = null, ligh
   const lightSize = (await stat(light)).size;
   const need = lightSize + 10 * MB;
   const releaseCheck = await spaceCheck.acquire(signal);
+  const reservedOnDisk = () => reservedByCloud.get(st.id) ?? 0;
   try {
-    const available = async () => (await st.api.freeSpace(token, signal).catch(() => Infinity)) - reservedOnDisk;
+    const available = async () => (await st.api.freeSpace(token, signal).catch(() => Infinity)) - reservedOnDisk();
     let free = await available();
     // не хватает — убираем копии видео, которые сейчас не переводятся (нужны только для «Перевести заново»)
     if (free < need && makeDiskRoom && (await makeDiskRoom()) > 0) {
@@ -444,11 +485,11 @@ async function uploadCopy(job, work, st, step, signal, makeDiskRoom = null, ligh
     }
     if (free < need) {
       throw new Error(`${st.where[0].toUpperCase()}${st.where.slice(1)} не хватает места: нужно ~${size(need)}, свободно ${size(Math.max(0, free))}`
-        + (reservedOnDisk ? ` (ещё ${size(reservedOnDisk)} сейчас загружают другие видео)` : "") + ". "
+        + (reservedOnDisk() ? ` (ещё ${size(reservedOnDisk())} сейчас загружают другие видео)` : "") + ". "
         + "Освободите место на Диске (и очистите его Корзину) или уменьшите «Одновременно переводить» "
         + "и нажмите «Попробовать снова».");
     }
-    reservedOnDisk += lightSize; // до конца загрузки это место занято нами
+    reservedByCloud.set(st.id, reservedOnDisk() + lightSize); // до конца загрузки это место занято нами
   } finally {
     releaseCheck();
   }
@@ -457,9 +498,11 @@ async function uploadCopy(job, work, st, step, signal, makeDiskRoom = null, ligh
   // в буфер сети за секунды, а сервер будет принимать файл минутами — тогда фаза «ожидания»
   // с оценкой по этой скорости. У Google Диска такого ограничения нет — там просто ждём ответа.
   const t0 = Date.now();
+  let attemptStart = t0;
+  let lastSent = 0;
   let timer = null;
   const waiting = () => {
-    const elapsed = (Date.now() - t0) / 1000;
+    const elapsed = (Date.now() - attemptStart) / 1000;
     // облако без ограничения скорости (throttledBps нет) — просто ждём ответа, без оценки
     const expectedSec = st.throttledBps ? lightSize / st.throttledBps : Infinity;
     const left = st.throttledBps ? Math.max(0, Math.ceil(expectedSec - elapsed)) : 0;
@@ -472,8 +515,11 @@ async function uploadCopy(job, work, st, step, signal, makeDiskRoom = null, ligh
   try {
     job.diskPath = await st.api.upload(token, light, ({ phase, sent }) => {
       if (phase === "sending") {
-        const sec = Math.max(0.001, (Date.now() - t0) / 1000);
-        step("upload", { progress: 0.95 * sent / lightSize, detail: `${size(sent)} из ${size(lightSize)} · ${(sent / MB / sec).toFixed(1)} МБ/с` });
+        if (timer) { clearInterval(timer); timer = null; }
+        if (sent <= lastSent) attemptStart = Date.now();
+        lastSent = sent;
+        const sec = (Date.now() - attemptStart) / 1000;
+        step("upload", { progress: 0.95 * sent / lightSize, detail: `${size(sent)} из ${size(lightSize)}` + (sec >= 1 ? ` · ${(sent / MB / sec).toFixed(1)} МБ/с` : "") });
       } else if (!timer) {
         timer = setInterval(waiting, 1000);
       }
@@ -483,7 +529,7 @@ async function uploadCopy(job, work, st, step, signal, makeDiskRoom = null, ligh
     throw e;
   } finally {
     clearInterval(timer);
-    reservedOnDisk -= lightSize; // загружено (или не вышло) — теперь это видно в свободном месте Диска
+    reservedByCloud.set(st.id, reservedOnDisk() - lightSize); // загружено (или не вышло) — теперь это видно в свободном месте Диска
     // копия больше не нужна (громкость уже измерена; повторная попытка сделает свою), а видео может
     // ещё долго ждать перевода и сборки — не держим её во временной папке
     rm(light, { force: true }).catch(() => {});
@@ -497,15 +543,14 @@ async function uploadCopy(job, work, st, step, signal, makeDiskRoom = null, ligh
  */
 async function translateOnce(job, work, st, token, step, emit, signal) {
   let lastStatus = "";
-  const onStatus = (msg) => {
-    if (msg !== lastStatus) log.info(`видео #${job.no}`, `Яндекс: ${msg}`);
+  const onStatus = (msg, progress = null) => {
+    if (progress === null && msg !== lastStatus) log.info(`видео #${job.no}`, `Яндекс: ${msg}`);
     lastStatus = msg;
-    step("translate", { detail: msg });
+    step("translate", { detail: msg, progress, immediate: progress === 1 });
   };
   const base = path.join(work, "yandex");
   let lively = Boolean(job.lively);
-  // живые голоса — только с английского (и не с автоопределением), интерфейс держит это же правило
-  let lang = lively ? LIVELY_LANG : (job.lang || "auto");
+  let lang = job.lang || "auto";
   // живые голоса Яндекс даёт только вошедшим в Яндекс (проверено 18.10: без входа — «нужна авторизация»);
   // с Google Диском входа может и не быть — тогда обычными голосами, с тем же языком. Видео остаётся с пометкой
   // «живые» — после входа его можно пересоздать живыми голосами
@@ -529,51 +574,42 @@ async function translateOnce(job, work, st, token, step, emit, signal) {
       throw e;
     }
     // Яндекс назвал другой язык речи ещё до конца перевода (LANG_MISMATCH из vot.js) — дальше как с готовым
-    // переводом на этом языке, только без ожидания: ниже либо переключение на автоопределение, либо ошибка
+    // переводом на этом языке. Ниже одна попытка с уточнённым языком для живых голосов.
     const attempt = (opts) => translate(url, job.duration, base, onStatus, signal, opts).catch((e) => {
       if (e.code !== "LANG_MISMATCH") throw e;
       log.info(`видео #${job.no}`, `Яндекс назвал язык речи до конца перевода: ${e.detectedLang}`);
       return { early: true, detectedLang: e.detectedLang };
     });
-    try {
-      result = await attempt({ lively, token, lang });
-    } catch (e) {
-      // «нет речи» обычными голосами не исправить: в журналах пользователя после такого отказа живых голосов
-      // обычные не получились ни разу из 117 (116 — тоже «нет речи»), а второй запрос — ещё ~40 с ожидания
-      if (!lively || signal.aborted || /нет речи/i.test(e.message)) throw e;
-      log.warn(`видео #${job.no}`, "живые голоса не получились — обычными", e);
-      // живые голоса доступны не всегда — не теряем перевод, пробуем обычными
-      onStatus("Живые голоса не получились, переводим обычными");
-      result = await attempt({ lang });
+    const request = async () => {
+      try {
+        return await attempt({ lively, token, lang });
+      } catch (e) {
+        if (!lively || signal?.aborted || e.code === "DOWNLOAD" || /нет речи|больше часа/i.test(e.message)) throw e;
+        log.warn(`видео #${job.no}`, "живые голоса не получились — обычными", e);
+        onStatus("Живые голоса недоступны, пробуем обычные");
+        return attempt({ lang });
+      }
+    };
+    result = await request();
+    if (result.detectedLang === "ru") throw new Error("В видео русская речь — переводить на русский нечего.");
+    if (job.lively && lang !== "auto" && result.detectedLang && result.detectedLang !== lang) {
+      // Для обнаруженного языка снова просим живой голос. Одна коррекция исключает цикл.
+      lang = SOURCE_LANGS.some((l) => l.code === result.detectedLang) ? result.detectedLang : "auto";
+      onStatus(`Яндекс определил язык · ${detectedName(result.detectedLang)}. Уточняем перевод`);
+      job.lang = lang;
+      emit({ step: "translate", lively: job.lively, lang });
+      result = await request();
     }
-    if (!result.early) {
-      log.info(`видео #${job.no}`, `перевод получен: живые голоса ${result.lively ? "да" : "нет"}, `
-        + `найденный язык ${result.detectedLang || "совпал с указанным"}, субтитров ${result.subsCount ?? 0}`);
-    }
-    // Живые голоса просили (значит, с английского), а Яндекс нашёл в видео другой язык — по журналам пользователя
-    // так было 48 раз (японский 41, немецкий, французский, корейский), и Яндекс определял язык верно. Вместо
-    // ошибки «английская речь не найдена» — сразу перевод обычными голосами с автоопределением; у видео голос
-    // и язык меняются на эти (main передаёт их в карточку), чтобы «Перевести заново» не повторяло неудачное
-    if (job.lively && result.detectedLang === "ru") throw new Error("В видео русская речь — переводить на русский нечего.");
-    if (job.lively && result.detectedLang && result.detectedLang !== LIVELY_LANG) {
-      log.info(`видео #${job.no}`, `речь не английская (${result.detectedLang}) — переводим обычными голосами с автоопределением`);
-      onStatus(`В видео не английская речь (${detectedName(result.detectedLang).toLowerCase()}) — переводим обычными голосами`);
-      lively = false;
-      lang = "auto";
-      job.lively = false;
-      job.lang = "auto";
-      emit({ step: "translate", lively: false, lang: "auto" }); // карточка переключается сразу, а не после сборки
-      result = await translate(url, job.duration, base, onStatus, signal, { lang });
-      log.info(`видео #${job.no}`, `перевод получен: автоопределение — ${result.detectedLang || "?"}, субтитров ${result.subsCount ?? 0}`);
-    }
-    checkLanguage(lang, lively, result.detectedLang);
-    lively = result.lively;
+    checkLanguage(lang, result.detectedLang);
+    if (result.early) throw new Error("Яндекс не подтвердил язык речи. Выберите язык видео вручную.");
+    lively = Boolean(result.lively);
+    log.info(`видео #${job.no}`, `перевод получен: живые голоса ${lively ? "да" : "нет"}, язык ${result.detectedLang || lang}`);
     const langText = lang === "auto"
       ? `${result.detectedLang ? detectedName(result.detectedLang) : "язык не определён"} (автоопределение)`
       : langName(lang).toLowerCase();
     step("translate", {
       state: "done",
-      detail: [lively ? "Живые голоса" : noVoiceLogin ? "Обычные голоса (для живых войдите в Яндекс)" : "Обычные голоса", langText,
+      detail: [lively ? "Живые голоса" : noVoiceLogin ? "Обычные голоса (для живых войдите в Яндекс)" : job.lively ? "Обычные голоса (Яндекс не вернул живые)" : "Обычные голоса", langText,
         result.subsCount ? `${result.subsCount} строк субтитров` : ""].filter(Boolean).join(" · "),
     });
   } finally {
@@ -595,16 +631,12 @@ async function translateOnce(job, work, st, token, step, emit, signal) {
  * который Яндекс нашёл сам (проверено на русской речи с пометкой «английский»: вернул it,
  * то есть само определение неточное, но несовпадение видно надёжно).
  */
-function checkLanguage(lang, lively, detected) {
+function checkLanguage(lang, detected) {
   if (lang === "auto") {
     if (detected === "ru") throw new Error("В видео русская речь — переводить на русский нечего.");
     return;
   }
   if (!detected || detected === lang) return;
-  if (lively) {
-    throw new Error("Английская речь не найдена. Живые голоса работают только с английским — "
-      + "выключите их, выберите язык видео или «Автоопределение» и нажмите «Перевести заново».");
-  }
   throw new Error(`Речь в видео не похожа на ${langName(lang).toLowerCase()}. `
     + "Выберите другой язык или «Автоопределение» и нажмите «Перевести заново».");
 }
