@@ -1,10 +1,11 @@
-const themes = ["winter", "spring", "summer", "autumn", "halloween"];
+// «winter» уже сохранено у тех, кто вручную выбрал Новый год.
+const themes = ["winter", "frost", "spring", "summer", "autumn", "halloween"];
 
 export function seasonFor(mode, date = new Date()) {
   if (mode !== "auto") return themes.includes(mode) ? mode : "off";
   const month = date.getMonth() + 1, day = date.getDate();
-  if (month === 12 || (month === 1 && day <= 30)) return "winter";
-  if (month < 3) return "off";
+  if ((month === 12 && day >= 15) || (month === 1 && day <= 15)) return "winter";
+  if (month === 12 || month <= 2) return "frost";
   if (month <= 5) return "spring";
   if (month <= 8) return "summer";
   if (month === 10 && day >= 25) return "halloween";

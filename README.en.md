@@ -75,8 +75,9 @@ add a video, press "Start", get the translated video.
   If audio processing fails, the app can retry once with a lower load.
   After a save error, use "Retry saving" to reuse the downloaded translation without contacting Yandex again.
 - **Seasonal themes.** Cherry blossoms in spring, fireflies in summer and falling leaves in autumn.
-  Pumpkins and bats appear October 25–31, snow and festive lights December 1–January 30.
-  The rest of winter has no decorations. Pick any theme year-round or turn decorations off in settings.
+  Pumpkins and bats appear October 25–31. Winter brings snow and frost patterns.
+  From December 15 through January 15, the New Year theme replaces the frost patterns with festive lights.
+  Pick any theme year-round or turn decorations off in settings.
 - **Windows notifications** — when a video or the whole queue is done (if the window is minimized); can be turned off.
 - **16 formats**: MP4, MKV, MOV, AVI, WebM, M4V, WMV, FLV, TS, MPG, MPEG, M2TS, MTS, 3GP, VOB, OGV.
   The result is saved in the same format as the source, or always MP4 / always MKV — your choice; the picture is never re-encoded.

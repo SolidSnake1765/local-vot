@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 80" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <linearGradient id="ice" x2="1" y2="1">
+      <stop stop-color="#f0fcff"/><stop offset="1" stop-color="#77c8fc" stop-opacity=".45"/>
+    </linearGradient>
+    <path id="ray" d="M0 0V-18M-5-12L0-7 5-12M-3-16L0-13 3-16"/>
+    <g id="crystal" stroke="#c5edff" stroke-width="1.6">
+      <use href="#ray"/><use href="#ray" transform="rotate(60)"/><use href="#ray" transform="rotate(120)"/>
+      <use href="#ray" transform="rotate(180)"/><use href="#ray" transform="rotate(240)"/><use href="#ray" transform="rotate(300)"/>
+    </g>
+  </defs>
+  <g stroke="url(#ice)" stroke-width="1.7">
+    <path d="M5 5L29 29 73 41M12 12L55 12 86 21M18 18L18 49 34 71"/>
+    <path d="M11 27L18 34 25 27M9 35L18 44 26 36M29 6L35 12 29 18M42 5L49 12 42 19M40 23L45 33 35 38M52 26L57 37 47 43"/>
+  </g>
+  <use href="#crystal" transform="translate(90 21) rotate(15) scale(.92)"/>
+  <use href="#crystal" transform="translate(46 57) rotate(-8) scale(.78)"/>
+  <use href="#crystal" transform="translate(110 45) scale(.45)"/>
+  <path d="M76 49V59M71 54H81M117 9V15M114 12H120M5 54V60M2 57H8" stroke="#bce9ff" stroke-width="1.5"/>
+</svg>

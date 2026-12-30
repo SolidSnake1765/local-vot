@@ -675,12 +675,13 @@ option { background: var(--surface); }
 .winter .dropzone::after { right: 14px; }
 .winter .dz-icon { box-shadow: inset 0 3px 1px #effbff, 0 0 18px #76d8ff55; }
 
+.frost { --tint: #c4f1ff; --shade: #518ec5; --ornament: url("frost.svg"); }
 .spring { --tint: #ffa8cf; --shade: #9c599c; --ornament: url("spring.svg"); }
 .summer { --tint: #d3ef83; --shade: #329881; --ornament: url("summer.svg"); }
 .autumn { --tint: #ffbc70; --shade: #c36146; --ornament: url("autumn.svg"); }
 .halloween { --tint: #ff9f4d; --shade: #9357de; --ornament: url("halloween.svg"); }
 
-:is(.spring, .summer, .autumn, .halloween) {
+:is(.frost, .spring, .summer, .autumn, .halloween) {
   .topbar { border-image: linear-gradient(90deg, transparent, var(--shade), var(--tint), transparent) 1; }
   .brand-name { background-image: linear-gradient(90deg, #fff 30%, var(--tint)); }
   .panel h2::before { background: linear-gradient(var(--tint), var(--shade)); }
