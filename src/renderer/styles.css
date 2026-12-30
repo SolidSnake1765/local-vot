@@ -524,11 +524,11 @@ option { background: var(--surface); }
   border: 1px solid #7ee0ff42; border-radius: 10px; background: #17273c; font-size: 13px;
 }
 #duplicates > div { flex: 1; min-width: 0; }
-#duplicateCount { color: var(--accent); }
+#duplicateCount, #duplicates #findDuplicate { color: var(--accent); }
 #duplicateName { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #dismissDuplicates { font-size: 18px; padding: 2px 8px; }
 .job.located { outline: 2px solid var(--accent); outline-offset: 3px; }
-#pauseStatus { color: var(--accent, #bba2ff); margin: 4px 0 8px; font-size: 13px; }
+#pauseStatus { color: var(--accent); margin: 4px 0 8px; font-size: 13px; }
 .start-later, .paused .start-now { display: none; }
 .paused .start-later { display: inline; }
 .queue-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -593,7 +593,12 @@ option { background: var(--surface); }
 /* узкое окно: у .work отступы 16px — полоса тянется ровно до краёв (правило — после основного, иначе то перебьёт его
    и полоса вылезет за край на 6px с горизонтальной прокруткой) */
 @media (max-width: 960px) { .queue-bar { top: -16px; margin: 0 -16px 14px; padding: 0 16px 10px; } }
-.queue-bar .jobs-head h2 { margin-top: 18px; }
+.queue-bar .jobs-head { padding-top: 10px; }
+.queue-bar .jobs-head h2 { margin: 0; }
+@media (max-width: 1000px) {
+  .queue-actions { gap: 4px; }
+  .queue-actions .btn { padding-inline: 7px; }
+}
 /* прилипла — отделяется тенью от карточек под ней (размер тот же: список не дёргается) */
 .queue-bar.stuck { box-shadow: 0 1px 0 var(--border-soft), 0 12px 18px -12px rgba(0, 0, 0, .9); }
 
@@ -640,7 +645,7 @@ option { background: var(--surface); }
 @keyframes waiting { to { transform: translateX(212%); } }
 @media (prefers-reduced-motion: reduce) { .bar > i, .bar.unknown > i { animation: none; transition: none; } }
 
-/* Снег не перехватывает мышь и не закрывает диалоги. */
+/* Сезонные украшения не перехватывают мышь и не закрывают диалоги. */
 #snow { position: fixed; inset: 0; overflow: hidden; pointer-events: none; z-index: 4; }
 #snow i {
   position: absolute; top: -8px; width: 3px; height: 3px; border-radius: 50%;
@@ -669,3 +674,61 @@ option { background: var(--surface); }
 .winter .dropzone::before { left: 14px; }
 .winter .dropzone::after { right: 14px; }
 .winter .dz-icon { box-shadow: inset 0 3px 1px #effbff, 0 0 18px #76d8ff55; }
+
+.spring { --tint: #ffa8cf; --shade: #9c599c; --ornament: url("spring.svg"); }
+.summer { --tint: #d3ef83; --shade: #329881; --ornament: url("summer.svg"); }
+.autumn { --tint: #ffbc70; --shade: #c36146; --ornament: url("autumn.svg"); }
+.halloween { --tint: #ff9f4d; --shade: #9357de; --ornament: url("halloween.svg"); }
+
+:is(.spring, .summer, .autumn, .halloween) {
+  .topbar { border-image: linear-gradient(90deg, transparent, var(--shade), var(--tint), transparent) 1; }
+  .brand-name { background-image: linear-gradient(90deg, #fff 30%, var(--tint)); }
+  .panel h2::before { background: linear-gradient(var(--tint), var(--shade)); }
+  .dropzone {
+    background-image: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--shade) 18%, transparent), transparent 80%);
+  }
+  .dropzone:not(:hover, .over) { border-color: color-mix(in srgb, var(--shade) 70%, var(--border)); }
+  .dz-icon {
+    background: linear-gradient(140deg, var(--shade), var(--accent-2));
+    box-shadow: 0 0 26px color-mix(in srgb, var(--shade) 45%, transparent), inset 0 0 0 1px #ffffff38;
+  }
+  .dropzone::before, .dropzone::after {
+    content: ""; position: absolute; top: 3px; width: min(22%, 128px); aspect-ratio: 8/5;
+    background: var(--ornament) center / contain no-repeat; pointer-events: none;
+  }
+  .dropzone::before { left: 3px; }
+  .dropzone::after { right: 3px; transform: scaleX(-1); }
+}
+:is(.spring, .autumn) #snow i {
+  width: 7px; height: 10px; background: var(--tint); border-radius: 90% 10% 70% 30%;
+  animation-name: drifting; opacity: .42;
+}
+:is(.spring, .autumn) #snow i:nth-child(3n) { width: 6px; height: 8px; background: var(--shade); }
+.autumn #snow i {
+  width: 12px; height: 13px;
+  clip-path: polygon(50% 0, 65% 35%, 95% 16%, 84% 47%, 100% 52%, 56% 80%, 50% 100%, 44% 80%, 0 52%, 16% 47%, 5% 16%, 35% 35%);
+}
+@keyframes drifting {
+  from { transform: translate(-12px, -8px) rotate(0); }
+  35% { transform: translate(35px, 33vh) rotate(150deg); }
+  70% { transform: translate(-30px, 70vh) rotate(320deg); }
+  to { transform: translate(18px, calc(100vh + 18px)) rotate(510deg); }
+}
+.summer #snow i, .halloween #snow i {
+  top: 100%; background: var(--tint); box-shadow: 0 0 6px 2px var(--tint);
+  animation-name: firefly;
+}
+.summer #snow i:nth-child(3n) { background: #83ffde; box-shadow: 0 0 6px 2px #83ffde; }
+.halloween #snow i:nth-child(even) { display: none; }
+.halloween #snow i:nth-child(3n) {
+  width: 18px; height: 9px; background: #c69aff; border-radius: 0; box-shadow: none;
+  clip-path: polygon(0 10%, 23% 10%, 40% 40%, 40% 0, 50% 20%, 60% 0, 60% 40%, 77% 10%, 100% 10%,
+    86% 60%, 70% 54%, 50% 100%, 30% 54%, 14% 60%);
+}
+@keyframes firefly {
+  0% { transform: translate(0, 0); opacity: 0; }
+  20% { transform: translate(30px, -24vh); opacity: .55; }
+  40% { transform: translate(-26px, -40vh); opacity: .08; }
+  65% { transform: translate(38px, -63vh); opacity: .48; }
+  100% { transform: translate(-45px, -98vh); opacity: 0; }
+}

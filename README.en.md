@@ -74,7 +74,9 @@ add a video, press "Start", get the translated video.
   Saving shows an estimate for the current phase after a few speed measurements.
   If audio processing fails, the app can retry once with a lower load.
   After a save error, use "Retry saving" to reuse the downloaded translation without contacting Yandex again.
-- **Holiday theme.** Snow falls from December 1 through January 30. You can also switch the theme on or off manually.
+- **Seasonal themes.** Cherry blossoms in spring, fireflies in summer and falling leaves in autumn.
+  Pumpkins and bats appear October 25–31, snow and festive lights December 1–January 30.
+  The rest of winter has no decorations. Pick any theme year-round or turn decorations off in settings.
 - **Windows notifications** — when a video or the whole queue is done (if the window is minimized); can be turned off.
 - **16 formats**: MP4, MKV, MOV, AVI, WebM, M4V, WMV, FLV, TS, MPG, MPEG, M2TS, MTS, 3GP, VOB, OGV.
   The result is saved in the same format as the source, or always MP4 / always MKV — your choice; the picture is never re-encoded.

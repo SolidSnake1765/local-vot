@@ -768,7 +768,7 @@ function renderCount() {
   const parts = [
     ["run", count("running"), "в работе"],
     ["wait", count("queued"), "в очереди"],
-    ["idle", count("idle"), "ждут запуска"],
+    ["idle", count("idle"), count("idle") % 10 === 1 && count("idle") % 100 !== 11 ? "ждёт запуска" : "ждут запуска"],
     ["err", count("error"), "с ошибкой"],
     ["off", count("cancelled"), "отменено"],
   ].filter(([, n]) => n > 0);
@@ -806,8 +806,8 @@ function renderCount() {
   pause.title = paused ? "Возобновить запуск видео" : "Закончить начатые видео и пока не брать следующие";
   $("pauseStatus").hidden = !paused;
   $("pauseStatus").textContent = count("running")
-    ? "Очередь на паузе. Начатые видео завершатся, следующие будут ждать."
-    : "Очередь на паузе. Нажмите «Продолжить», чтобы запустить следующие видео.";
+    ? "Пауза. Начатые видео завершатся, остальные подождут."
+    : "Очередь на паузе до нажатия «Продолжить».";
   $("clearList").hidden = !list.some((c) => c.state !== "running");
 }
 function showPause(on) {

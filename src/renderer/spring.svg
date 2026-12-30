@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 80">
+  <defs>
+    <linearGradient id="pink" x2="0" y2="1">
+      <stop stop-color="#fff0f8"/><stop offset="1" stop-color="#ee7fae"/>
+    </linearGradient>
+    <path id="petal" fill="url(#pink)" d="M0 0Q-12-11-3-15L0-12 3-15Q12-11 0 0"/>
+    <g id="bloom">
+      <use href="#petal"/><use href="#petal" transform="rotate(72)"/><use href="#petal" transform="rotate(144)"/>
+      <use href="#petal" transform="rotate(216)"/><use href="#petal" transform="rotate(288)"/>
+      <circle r="3" fill="#ffd38d"/><circle cy="-5" r="1" fill="#fff3ab"/><circle cx="4" cy="3" r="1" fill="#fff3ab"/>
+    </g>
+  </defs>
+  <path d="M0 4Q36 38 93 29M28 22Q46 27 61 54M67 31L82 14" stroke="#99617b" stroke-width="3" fill="none"/>
+  <path d="M23 18Q39 0 51 9Q47 21 23 18M49 40Q30 36 27 48Q40 52 49 40M88 30Q106 13 118 18Q106 30 88 30" fill="#6ec7a1"/>
+  <use href="#bloom" transform="translate(24 20) rotate(-17) scale(1.2)"/>
+  <use href="#bloom" transform="translate(55 32) rotate(26)"/>
+  <use href="#bloom" transform="translate(81 15) scale(.7)"/>
+  <use href="#bloom" transform="translate(94 31) rotate(15) scale(.8)"/>
+  <use href="#bloom" transform="translate(60 54) rotate(-20) scale(.6)"/>
+  <path d="M16 53q12-13 12-1l-4 1 1 3q-5 2-9-3M87 61q12-7 11 2l-3 1v3q-6-1-8-6" fill="#ffb6d5"/>
+</svg>

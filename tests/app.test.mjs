@@ -267,14 +267,27 @@ test("200 карточек, 90 смен лимита, язык и оформле
       change(lang, "ko");
       change(byId("season"), "winter");
       const winter = document.body.classList.contains("winter") && byId("snow").childElementCount === 16;
+      const themes = [];
+      for (const theme of ["spring", "summer", "autumn", "halloween"]) {
+        change(byId("season"), theme);
+        const style = getComputedStyle(byId("dropzone"), "::before");
+        const image = new Image();
+        image.src = style.backgroundImage.slice(5, -2);
+        await image.decode();
+        themes.push([theme, image.naturalWidth > 0, style.pointerEvents,
+          getComputedStyle(byId("snow").firstChild).animationName, document.body.classList.contains("winter")]);
+      }
       change(byId("season"), "off");
       await window.api.startAll();
       for (let i = 0; i < 90; i++) change(jobs, String((i % 15) + 1));
       const saved = await window.api.getSettings();
       return [jobs.options.length, saved.parallelJobs, byId("settingsLang").disabled, byId("settingsLang").value,
-        lang.value, document.querySelector(".job-lively").checked, winter, byId("snow").hidden];
+        lang.value, document.querySelector(".job-lively").checked, winter, byId("snow").hidden, themes];
     })()`);
-    assert.deepEqual(state, [15, 15, false, "ja", "ko", true, true, true]);
+    assert.deepEqual(state, [15, 15, false, "ja", "ko", true, true, true, [
+      ["spring", true, "none", "drifting", false], ["summer", true, "none", "firefly", false],
+      ["autumn", true, "none", "drifting", false], ["halloween", true, "none", "firefly", false],
+    ]]);
     assert.ok(await app.waitFor('document.querySelectorAll(\'.job[data-state="error"]\').length === 200'));
     assert.ok(await app.close());
     assert.equal(JSON.parse(readFileSync(path.join(profile, "settings.json"), "utf8")).parallelJobs, 15);

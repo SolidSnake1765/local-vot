@@ -1,6 +1,14 @@
-export function winterEnabled(mode, date = new Date()) {
-  return mode === "winter" || (mode === "auto" &&
-    (date.getMonth() === 11 || (date.getMonth() === 0 && date.getDate() <= 30)));
+const themes = ["winter", "spring", "summer", "autumn", "halloween"];
+
+export function seasonFor(mode, date = new Date()) {
+  if (mode !== "auto") return themes.includes(mode) ? mode : "off";
+  const month = date.getMonth() + 1, day = date.getDate();
+  if (month === 12 || (month === 1 && day <= 30)) return "winter";
+  if (month < 3) return "off";
+  if (month <= 5) return "spring";
+  if (month <= 8) return "summer";
+  if (month === 10 && day >= 25) return "halloween";
+  return "autumn";
 }
 
 export function seasonalDecor(select) {
@@ -9,11 +17,11 @@ export function seasonalDecor(select) {
   function refresh() {
     clearTimeout(timer);
     const now = new Date();
-    const winter = winterEnabled(select.value, now);
-    document.body.classList.toggle("winter", winter);
-    panel.hidden = !winter || document.hidden;
-    if (winter && !panel.childElementCount) {
-      // Два ряда разреженных снежинок. Только transform, без цикла JavaScript.
+    const theme = seasonFor(select.value, now);
+    for (const name of themes) document.body.classList.toggle(name, theme === name);
+    panel.hidden = theme === "off" || document.hidden;
+    if (theme !== "off" && !panel.childElementCount) {
+      // Одни и те же элементы для всех сезонов. Движение и прозрачность меняются только в CSS.
       for (let i = 0; i < 16; i++) {
         const flake = document.createElement("i");
         flake.style.left = `${(i * 43 + 3) % 98}%`;

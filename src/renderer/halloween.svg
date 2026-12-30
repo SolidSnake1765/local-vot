@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 80">
+  <defs>
+    <g id="bat" fill="#c199ff">
+      <path d="M0 0Q-9-9-21-5Q-16-3-15 3Q-7-1-5 7L0 11 5 7Q7-1 15 3Q16-3 21-5Q9-9 0 0"/>
+      <path d="M-5 3V-6L0-2 5-6V3"/>
+    </g>
+  </defs>
+  <circle cx="79" cy="24" r="19" fill="#ffc785"/>
+  <circle cx="86" cy="18" r="17" fill="#30233f"/>
+  <use href="#bat" transform="translate(96 34) scale(.84) rotate(-15)"/>
+  <use href="#bat" transform="translate(51 16) scale(.55) rotate(17)"/>
+  <path d="M33 36Q38 24 27 17" stroke="#92bf63" stroke-width="6" fill="none"/>
+  <ellipse cx="34" cy="49" rx="30" ry="21" fill="#e16932"/>
+  <ellipse cx="34" cy="49" rx="21" ry="23" fill="#fe8936"/>
+  <ellipse cx="34" cy="49" rx="10" ry="24" fill="#ffab44"/>
+  <path d="M15 46L22 36 28 48ZM40 48L46 36 53 46ZM15 51L25 55 25 51 31 52 31 56 41 55 41 51 46 50 46 54 54 50Q35 76 15 51" fill="#361c44"/>
+  <path d="M76 52V64M70 58H82M24 3V13M19 8H29M111 9V17M107 13H115" stroke="#ffda8b" stroke-width="2"/>
+</svg>
