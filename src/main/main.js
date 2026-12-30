@@ -771,7 +771,7 @@ ipcMain.handle("jobs:preview", async (_e, id, start) => {
     // звук оригинала — из копии рядом с кэшем: прыжок по ней мгновенный даже на 40-ГБ видео
     const { data, autoGainDb } = await renderPreview(origAudio(job), job.translation.audio, from, PREVIEW_SECONDS,
       { ...settings, origLoudness: job.origLoudness ?? null, origProfile: job.origProfile ?? null,
-        voiceAnalysis: job.translation.analysis },
+        track: job.track ?? 0, voiceAnalysis: job.translation.analysis },
       controller.signal);
     // какие настройки применились — чтобы на слух не гадать, дошла ли смена настроек
     return { ok: true, data, start: from, note: describeMix(settings, autoGainDb) };

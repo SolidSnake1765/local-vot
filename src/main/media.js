@@ -106,6 +106,7 @@ function briefRun(args, { signal, timeout }) {
     const timer = setTimeout(() => { timedOut = true; kill(); }, timeout);
     signal?.addEventListener("abort", kill, { once: true });
     p.stdout.on("data", (d) => out.push(d));
+    p.stderr.setEncoding("utf8");
     p.stderr.on("data", (d) => { err += d; });
     const finish = (code) => {
       clearTimeout(timer);
@@ -134,26 +135,44 @@ export async function grabFrame(file, duration = 0) {
 }
 
 /** Длительность видео в секундах; заодно проверяет, что в файле есть звук. */
-export async function probe(file, signal, timeout = 60_000) {
+export async function probe(file, signal, timeout = 60_000, track = 0) {
   // ffmpeg без выходного файла завершается с ошибкой, но сведения о файле печатает
   const { err: info, timedOut } = await briefRun(["-i", file], { signal, timeout });
   if (timedOut) throw new Error(NOT_READABLE);
   const m = /Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/.exec(info);
   if (!m) throw new Error("Не удалось прочитать файл — он повреждён или это не видео");
-  if (!/Stream #.*Audio:/.test(info)) throw new Error("В видео нет звуковой дорожки — переводить нечего");
-  const audioLine = /Stream #[^\n]*?: Audio: [^\n]*/.exec(info)?.[0] ?? "";
-  const layout = /\b(mono|stereo|5\.1|7\.1|(\d+) channels)\b/.exec(audioLine);
+  // Индекс :a:N считается только по аудио, а не по общему номеру потока в контейнере.
+  const streams = info.split(/(?=^[ \t]*Stream #0:\d+)/m).slice(1);
+  const seen = new Set();
+  const tracks = [];
+  let videos = 0, extra = 0, subtitles = 0;
+  for (const stream of streams) {
+    const line = stream.split("\n", 1)[0];
+    const id = /Stream #0:(\d+)/.exec(line)?.[1];
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (line.includes(": Video:")) { videos++; continue; }
+    if (line.includes(": Subtitle:")) { subtitles++; continue; }
+    if (!line.includes(": Audio:")) { extra++; continue; }
+    const layout = /\b(mono|stereo|5\.1|7\.1|(\d+) channels)\b/.exec(line);
+    const title = /^[ \t]*(?:title|name)[ \t]*:[ \t]*(.+)$/im.exec(stream)?.[1]
+      ?? /^[ \t]*handler_name[ \t]*:[ \t]*(.+)$/im.exec(stream)?.[1] ?? "";
+    tracks.push({
+      title: /^SoundHandler\s*$/i.test(title) ? "" : title.trim().slice(0, 100),
+      lang: /\(([\w-]+)\): Audio:/.exec(line)?.[1].toLowerCase() ?? "",
+      codec: /Audio: (\w+)/.exec(line)?.[1] ?? "",
+      kbps: Number(/(\d+) kb\/s/.exec(line)?.[1]) || null,
+      channels: !layout ? 2 : layout[2] ? Number(layout[2]) : { mono: 1, stereo: 2, "5.1": 6, "7.1": 8 }[layout[1]],
+      copyable: /Audio: aac\b[^\n]*\b(mono|stereo)\b/.test(line),
+    });
+  }
+  if (!tracks.length) throw new Error("В видео нет звуковой дорожки — переводить нечего");
+  if (!Number.isInteger(track) || !tracks[track]) throw new Error("Выбранная звуковая дорожка исчезла. Добавьте видео заново.");
+  const { codec, kbps, channels, copyable } = tracks[track];
   return {
     duration: +m[1] * 3600 + +m[2] * 60 + +m[3],
-    audioCodec: /Audio: (\w+)/.exec(audioLine)?.[1] ?? "",
-    // качество звука оригинала — чтобы перевод кодировать не хуже (у MKV битрейта часто нет — null)
-    audio: {
-      codec: /Audio: (\w+)/.exec(audioLine)?.[1] ?? "",
-      kbps: Number(/(\d+) kb\/s/.exec(audioLine)?.[1]) || null,
-      channels: !layout ? 2 : layout[2] ? Number(layout[2]) : { mono: 1, stereo: 2, "5.1": 6, "7.1": 8 }[layout[1]],
-    },
-    // AAC моно/стерео можно положить в облегчённую копию как есть, без пережатия
-    audioCopyable: /Audio: aac\b[^\n]*\b(mono|stereo)\b/.test(audioLine),
+    tracks, videos, extra, subtitles,
+    audioCodec: codec, audio: { codec, kbps, channels }, audioCopyable: copyable,
     start: Number(/Duration: [^\n]*?start: (-?\d+(?:\.\d+)?)/.exec(info)?.[1] ?? 0),
   };
 }
@@ -164,8 +183,8 @@ export async function probe(file, signal, timeout = 60_000) {
  * её возвращаем явно, до сэмпла (shift), чтобы оригинал стоял там же, где в видео. Читает только начало файла.
  * @param start — начало файла из probe()
  */
-export async function audioOffset(file, start, signal, timeout = 60_000) {
-  const { out: raw, timedOut } = await briefRun(["-v", "error", "-copyts", "-i", file, "-map", "0:a:0", "-frames:a", "1",
+export async function audioOffset(file, start, signal, timeout = 60_000, track = 0) {
+  const { out: raw, timedOut } = await briefRun(["-v", "error", "-copyts", "-i", file, "-map", `0:a:${track}`, "-frames:a", "1",
     "-f", "framecrc", "-"], { signal, timeout });
   // первый кадр звука не читается минуту — с файлом что-то не так (недокачан), копия его всё равно не прочтёт
   if (timedOut) throw new Error(NOT_READABLE);
@@ -278,19 +297,19 @@ const BLACK_CODEC = ["-c:v", "libx264", "-threads:v", "1", "-preset", "veryfast"
  * начала видео (audioOffset): копия звука эту задержку теряет, в облегчённой копии она возвращается.
  */
 export async function makeLight(input, out, duration, onProgress, signal,
-  { single = false, copyAudio = false, origOut = null, audio = {}, origOffset = 0 } = {}) {
+  { track = 0, single = false, copyAudio = false, origOut = null, audio = {}, origOffset = 0 } = {}) {
   const channels = audio.channels === 1 ? 1 : 2;
   const keep = copyAudio && audio.kbps && audio.kbps <= LIGHT_KBPS[channels] + 32;
   if (keep || !origOut) {
     await ffmpeg([
       "-v", "error", "-stats", "-t", String(duration), ...BLACK,
       "-i", input,
-      "-map", "0:v", "-map", "1:a:0", ...BLACK_CODEC,
+      "-map", "0:v", "-map", `1:a:${track}`, ...BLACK_CODEC,
       ...(keep ? ["-c:a", "copy"]
         : ["-c:a", "aac", "-b:a", `${LIGHT_KBPS[channels]}k`, "-ac", String(channels), "-aac_coder", "fast"]),
       "-shortest", "-movflags", "+faststart",
       out,
-      ...(origOut ? ["-map", "1:a:0", "-c", "copy", origOut] : []),
+      ...(origOut ? ["-map", `1:a:${track}`, "-c", "copy", origOut] : []),
     ], { duration, onProgress, signal });
     return;
   }
@@ -302,7 +321,7 @@ export async function makeLight(input, out, duration, onProgress, signal,
       "-v", "error", "-stats", "-t", String(duration), ...BLACK,
       "-i", input,
       "-map", "0:v", ...BLACK_CODEC, "-an", picture,
-      "-map", "1:a:0", "-c", "copy", origOut,
+      "-map", `1:a:${track}`, "-c", "copy", origOut,
     ], { duration, onProgress: (p) => onProgress?.(p * 0.48, "Читаем оригинал"), signal });
     await encodeAac(["-i", origOut],
       `[0:a:0]asetpts=N/SR/TB,aresample=${RATE},aformat=channel_layouts=${channels === 1 ? "mono" : "stereo"}${shift(origOffset)}[mix]`,
@@ -658,7 +677,7 @@ function mixFilter(opts, analysis, offset = 0, duration = null, origDelay = 0) {
 
   // оба звука — в стерео до смешивания: перевод Яндекса моно, и без этого amix сводит к моно
   // всю итоговую дорожку, теряя стерео оригинала
-  const orig = `[0:a:0]asetpts=N/SR/TB,aresample=${RATE},aformat=channel_layouts=stereo${shift(origDelay)}`;
+  const orig = `[0:a:${opts.track ?? 0}]asetpts=N/SR/TB,aresample=${RATE},aformat=channel_layouts=stereo${shift(origDelay)}`;
   let origChain;
   if (level >= 1) {
     origChain = `${orig}[duck]`;
@@ -721,11 +740,12 @@ export async function mux(video, voice, subs, out, opts = {}, duration, onProgre
     "-v", "error", "-stats",
     "-i", video, ...mix.input, ...(withSubs ? ["-i", subs] : []),
     ...(script ? [FILTER_SCRIPT_FLAG, script] : []),
-    "-map", "0:v:0", "-map", mix.map, "-map", "0:a:0", ...(withSubs ? ["-map", "2:s"] : []),
+    "-map", "0:v:0", "-map", mix.map, "-map", `0:a:${opts.track ?? 0}`, ...(withSubs ? ["-map", "2:s"] : []),
     "-c:v", "copy", ...mix.codec, ...orig, ...(withSubs ? ["-c:s", plan.subs] : []),
     "-f", plan.format,
     "-metadata:s:a:0", "language=rus", "-metadata:s:a:0", "title=Перевод",
-    "-metadata:s:a:1", "title=Оригинал",
+    "-metadata:s:a:1", "title=Оригинал", "-metadata:s:a:1", "handler_name=Оригинал",
+    "-metadata:s:a:0", "handler_name=Перевод",
     ...(withSubs ? ["-metadata:s:s:0", "language=rus", "-metadata:s:s:0", "title=Русские"] : []),
     "-disposition:a:0", "default", "-disposition:a:1", "0",
     out,
@@ -745,7 +765,7 @@ export async function mux(video, voice, subs, out, opts = {}, duration, onProgre
 export async function mixAudio(orig, voice, out, opts = {}, duration, onProgress, signal) {
   const analysis = opts.voiceAnalysis ?? await analyzeVoice(voice, signal);
   const src = typeof orig === "string" ? { path: orig, offset: 0 } : orig;
-  const { filter, autoGainDb } = mixFilter(opts, analysis, 0, duration, src.offset);
+  const { filter, autoGainDb } = mixFilter({ ...opts, track: typeof orig === "string" ? opts.track : 0 }, analysis, 0, duration, src.offset);
   await encodeAac(["-i", src.path, "-i", voice], filter, out, {
     kbps: audioKbps("aac", opts.origInfo ?? {}), fast: opts.fastAudio, single: opts.single, duration, onProgress, signal,
     after: ["-metadata:s:a:0", "language=rus", "-metadata:s:a:0", "title=Перевод"],
@@ -761,7 +781,7 @@ export async function mixAudio(orig, voice, out, opts = {}, duration, onProgress
 export async function renderPreview(orig, voice, start, length, opts = {}, signal) {
   const analysis = opts.voiceAnalysis ?? await analyzeVoice(voice, signal);
   const delay = typeof orig === "string" ? 0 : Math.max(0, orig.offset - start);
-  const { filter, autoGainDb } = mixFilter({ ...opts, preview: true }, analysis, start, length, delay);
+  const { filter, autoGainDb } = mixFilter({ ...opts, track: typeof orig === "string" ? opts.track : 0, preview: true }, analysis, start, length, delay);
   const out = tempFile(`preview-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.m4a`);
   const cut = (from) => ["-ss", Math.max(0, from).toFixed(3), "-t", String(length)];
   // копия звука начинается раньше видео на свою задержку — берём кусок с поправкой на неё

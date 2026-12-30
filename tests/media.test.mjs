@@ -223,6 +223,35 @@ test("15 одновременных сборок из готовой дорож�
   }
 });
 
+test("Перевод первым, оригинал вторым — в облако, кэш, плеер и сборку идёт выбранная дорожка", { skip }, async () => {
+  const file = path.join(dir, "dub.mp4");
+  await ff(["-f", "lavfi", "-i", "color=c=gray:s=160x90:r=5", "-i", voice, "-i", orig,
+    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-t", "9", "-c:v", "libx264", "-c:a", "aac",
+    "-metadata:s:a:0", "language=rus", "-metadata:s:a:0", "title=Перевод",
+    "-metadata:s:a:1", "language=eng", "-metadata:s:a:1", "title=Оригинал", file]);
+  const info = await media.probe(file, null, undefined, 1);
+  assert.deepEqual(info.tracks.map(t => [t.lang, t.title]), [["rus", "Перевод"], ["eng", "Оригинал"]]);
+  assert.equal(info.audio.channels, 2);
+  await assert.rejects(media.probe(file, null, undefined, 2), /исчезла/);
+  const light = path.join(dir, "selected.mp4"), cache = path.join(dir, "selected.mka");
+  await media.makeLight(file, light, 9, null, null, { track: 1, copyAudio: true, audio: info.audio, origOut: cache });
+  const check = async (f, stream) => assertAt((await sounds(f, stream)).filter(t => t < 8), [3], 0.04);
+  await check(light);
+  await check(cache);
+  const options = opts({ track: 1, voiceGain: 0, voiceAnalysis: await media.analyzeVoice(voice) });
+  const out = path.join(dir, "selected.mkv");
+  await media.mux(file, voice, null, out, options, 9);
+  await check(out, "0:a:1");
+  await check(out, "0:a:0");
+  assert.equal((await media.probe(out)).tracks[1].lang, "eng");
+  for (const input of [file, { path: cache, offset: 0 }]) {
+    const { data } = await media.renderPreview(input, voice, 0, 9, options);
+    const preview = path.join(dir, "selected.m4a");
+    writeFileSync(preview, data);
+    await check(preview);
+  }
+});
+
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
 test("FFmpeg: статистика не скрывает ошибку, а код прерывания виден даже без текста", () => {

@@ -179,9 +179,9 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
     let saveNote = "";
     const notes = []; // в каком формате сохранили и почему — в подпись шага
     // звук оригинала (кодек, битрейт, каналы): дорожку с переводом кодируем не хуже него
-    const src = options.saveVideo || options.saveAudio ? await probe(file, signal) : {};
+    const src = options.saveVideo || options.saveAudio ? await probe(file, signal, undefined, job.track) : {};
     signal?.throwIfAborted();
-    const mixOpts = { ...options, origLoudness: job.origLoudness ?? null, origProfile: job.origProfile ?? null,
+    const mixOpts = { ...options, track: job.track ?? 0, origLoudness: job.origLoudness ?? null, origProfile: job.origProfile ?? null,
       voiceAnalysis: result.analysis, origInfo: src.audio, origOffset: job.origOffset ?? 0 };
     const saveMix = (out, label) => retryMedia(step, "save", signal, (single) =>
       withSaveProgress(out, (single ? "Повтор · " : "") + label, null, step, (onP) =>
@@ -451,7 +451,7 @@ async function uploadCopy(job, work, st, step, signal, makeDiskRoom = null, ligh
   let writing = false;
   try {
     step("light", { state: "active", detail: "Проверяем видео" });
-    const { duration, audioCopyable, start, audio } = await probe(job.file, signal);
+    const { duration, audioCopyable, start, audio } = await probe(job.file, signal, undefined, job.track);
     job.duration = duration;
     // переводчик Яндекса берёт видео не длиннее 4 часов (выяснил пользователь, 15.10) — не тратим чтение
     // исходника и месячный лимит загрузки Диска на то, что всё равно не переведётся
@@ -467,12 +467,12 @@ async function uploadCopy(job, work, st, step, signal, makeDiskRoom = null, ligh
     await mkdir(path.dirname(origOut), { recursive: true });
     // задержка звука относительно картинки (читает только начало файла): копия звука её теряет — облегчённая
     // копия и сведение возвращают её сами
-    job.origOffset = await audioOffset(job.file, start, signal);
+    job.origOffset = await audioOffset(job.file, start, signal, undefined, job.track);
     writing = true;
     await retryMedia(step, "light", signal, (single) =>
       makeLight(job.file, light, duration, (p, label = "Готовим копию") => step("light", {
         progress: p, detail: `${single ? "Повтор · " : ""}${label} · ${Math.floor(p * 100)}%`,
-      }), signal, { copyAudio: audioCopyable, origOut, audio, origOffset: job.origOffset, single }));
+      }), signal, { track: job.track ?? 0, copyAudio: audioCopyable, origOut, audio, origOffset: job.origOffset, single }));
   } catch (e) {
     if (writing) await rm(origOut, { force: true }).catch(() => {});
     throw diskFullError(e) ?? e;
