@@ -138,6 +138,8 @@ test("облегчённая копия (звук сжимается отдел�
   assert.ok(lightInfo.audio.kbps < 150, `звук для Яндекса сжат: ${lightInfo.audio.kbps} кбит/с`);
   const inVideo = await sounds(video);
   assertAt(await sounds(light), inVideo, 0.006, "облегчённая копия");
+  await media.makeLight(video, light, info.duration, null, null, { single: true, origOut, audio: info.audio, origOffset: offset });
+  assertAt(await sounds(light), inVideo, 0.006, "резервное кодирование одним процессом");
   // копия звука оригинала — тот же звук, только без задержки (её возвращают сведение и копия)
   assertAt(await sounds(origOut), inVideo.map((t) => t - offset), 0.006, "копия звука");
 });
@@ -178,3 +180,18 @@ test("формат «Всегда MP4»: картинка копируется �
 });
 
 test.after(() => rmSync(dir, { recursive: true, force: true }));
+
+test("FFmpeg: статистика не скрывает ошибку, а код прерывания виден даже без текста", () => {
+  const stats = "size= 12KiB time=00:00:03.5 speed=3x\r".repeat(200);
+  assert.match(media.ffmpegFailure("No space left on device\n" + stats, 1).message, /No space/);
+  assert.doesNotMatch(media.ffmpegFailure(stats, 123).message, /speed=|time=/);
+  assert.match(media.ffmpegFailure("[dec:aac @ 000] Terminating thread with return code -1145393733\n" + stats, 7).message, /AAC/);
+});
+
+test("ADTS: повреждённый заголовок нулевой длины и обрыв не зацикливают сборку", async () => {
+  const file = path.join(dir, "bad.aac");
+  for (const data of [[255, 241, 0, 0, 0, 0, 0], [255, 241, 0, 0, 1, 0, 0]]) {
+    writeFileSync(file, Buffer.from(data));
+    await assert.rejects(media.appendAdts(file, null, 0, Infinity), { code: "FFMPEG" });
+  }
+});

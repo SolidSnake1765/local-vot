@@ -1,7 +1,9 @@
 // Работа с видео через ffmpeg (своя сборка — scripts/build-ffmpeg.sh; если её нет — системный).
 import { spawn as spawnProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { createReadStream, existsSync, mkdirSync } from "node:fs";
+import { setMaxListeners } from "node:events";
+import { limiter } from "./limit.js";
+import { open, readFile, rm, writeFile } from "node:fs/promises";
 import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,27 +47,45 @@ function tempFile(name) {
  */
 const dropTemp = (f) => rm(f, { force: true, recursive: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
 
+// Обычные строки -stats используют возврат каретки. Они не должны скрывать причину сбоя.
+export function ffmpegFailure(lines, code) {
+  const messages = lines.split(/[\r\n]+/).map((s) => s.trim())
+    .filter((s) => s && !/^(?:frame|size|Lsize|time|bitrate|speed|elapsed)=|^Conversion failed/i.test(s));
+  const important = messages.find((s) => /no space left|not enough space|permission denied|access is denied|no such file/i.test(s));
+  const cause = important ?? messages.find((s) => !/terminating thread|task finished with error/i.test(s));
+  const detail = cause?.replace(/\s*@ [\da-f]+\]/gi, "]").slice(0, 320)
+    ?? (messages.some((s) => /dec:aac/i.test(s)) ? "Прервано чтение звука AAC" : "Обработка прервалась без сообщения");
+  const err = new Error(`ffmpeg: ${detail} (код ${code})`);
+  err.code = important ? "MEDIA_IO" : "FFMPEG";
+  return err;
+}
+
 function ffmpeg(args, { duration, onProgress, signal } = {}) {
+  signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const proc = spawn(FFMPEG, ["-hide_banner", "-nostdin", "-y", ...args], { windowsHide: true });
-    let log = "";
+    const proc = spawn(FFMPEG, ["-hide_banner", "-nostdin", "-y", "-filter_complex_threads", "1", "-stats_period", "0.3", ...args], { windowsHide: true });
+    let log = "", rest = "";
     const onAbort = () => proc.kill();
     signal?.addEventListener("abort", onAbort, { once: true });
     proc.stderr.on("data", (d) => {
-      const s = d.toString();
-      log = (log + s).slice(-4000);
-      const m = /time=(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(s);
-      if (m && duration && onProgress) onProgress(Math.min(1, (+m[1] * 3600 + +m[2] * 60 + +m[3]) / duration));
+      const lines = (rest + d).split(/[\r\n]/);
+      rest = lines.pop().slice(-2000);
+      for (const line of lines) {
+        if (!line) continue;
+        if (!/^(?:frame|size|Lsize)=/.test(line.trimStart())) {
+          log = (log + line + "\n").slice(-5000);
+          continue;
+        }
+        const m = /time=(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(line);
+        if (m && duration && onProgress) onProgress(Math.min(1, (+m[1] * 3600 + +m[2] * 60 + +m[3]) / duration));
+      }
     });
     proc.on("error", (e) => reject(new Error(`Не удалось запустить ffmpeg: ${e.message}`)));
     proc.on("close", (code) => {
       signal?.removeEventListener("abort", onAbort);
       if (signal?.aborted) reject(new Error("Отменено"));
       else if (code === 0) resolve();
-      else {
-        const tail = log.split("\n").map((l) => l.trim()).filter(Boolean).slice(-2).join(" · ");
-        reject(new Error(`ffmpeg: ${tail || `завершился с кодом ${code} без сообщения`}`));
-      }
+      else reject(ffmpegFailure(log + rest, code));
     });
   });
 }
@@ -133,7 +153,7 @@ export async function probe(file, signal, timeout = 60_000) {
       channels: !layout ? 2 : layout[2] ? Number(layout[2]) : { mono: 1, stereo: 2, "5.1": 6, "7.1": 8 }[layout[1]],
     },
     // AAC моно/стерео можно положить в облегчённую копию как есть, без пережатия
-    audioCopyable: /Stream #[^\n]*?: Audio: aac\b[^\n]*\b(mono|stereo)\b/.test(info),
+    audioCopyable: /Audio: aac\b[^\n]*\b(mono|stereo)\b/.test(audioLine),
     start: Number(/Duration: [^\n]*?start: (-?\d+(?:\.\d+)?)/.exec(info)?.[1] ?? 0),
   };
 }
@@ -251,14 +271,14 @@ export const mkvPlan = (reason) => ({ ext: "mkv", ...CONTAINERS.mkv, origCodec: 
  */
 export const LIGHT_KBPS = { 1: 64, 2: 96 };
 const BLACK = ["-f", "lavfi", "-i", "color=c=black:s=256x144:r=1"];
-const BLACK_CODEC = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", "40"];
+const BLACK_CODEC = ["-c:v", "libx264", "-threads:v", "1", "-preset", "veryfast", "-tune", "stillimage", "-crf", "40"];
 /**
  * Сжатие делается на всех ядрах (encodeAac) из копии звука origOut, уже после чтения исходника: так чтение
  * многогигабайтного видео не ждёт кодировщик на одном ядре. origOffset — на сколько звук начинается позже
  * начала видео (audioOffset): копия звука эту задержку теряет, в облегчённой копии она возвращается.
  */
 export async function makeLight(input, out, duration, onProgress, signal,
-  { copyAudio = false, origOut = null, audio = {}, origOffset = 0 } = {}) {
+  { single = false, copyAudio = false, origOut = null, audio = {}, origOffset = 0 } = {}) {
   const channels = audio.channels === 1 ? 1 : 2;
   const keep = copyAudio && audio.kbps && audio.kbps <= LIGHT_KBPS[channels] + 32;
   if (keep || !origOut) {
@@ -276,7 +296,6 @@ export async function makeLight(input, out, duration, onProgress, signal,
   }
   const tag = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const picture = tempFile(`light-${tag}.mp4`);
-  const sound = tempFile(`light-${tag}.m4a`);
   try {
     // одно чтение исходника: чёрная картинка и звук оригинала как есть (это почти всё время копии)
     await ffmpeg([
@@ -284,15 +303,13 @@ export async function makeLight(input, out, duration, onProgress, signal,
       "-i", input,
       "-map", "0:v", ...BLACK_CODEC, "-an", picture,
       "-map", "1:a:0", "-c", "copy", origOut,
-    ], { duration, onProgress: (p) => onProgress?.(p * 0.9), signal });
+    ], { duration, onProgress: (p) => onProgress?.(p * 0.48, "Читаем оригинал"), signal });
     await encodeAac(["-i", origOut],
       `[0:a:0]asetpts=N/SR/TB,aresample=${RATE},aformat=channel_layouts=${channels === 1 ? "mono" : "stereo"}${shift(origOffset)}[mix]`,
-      sound, { kbps: LIGHT_KBPS[channels], fast: true, duration, onProgress: (p) => onProgress?.(0.9 + p * 0.1), signal });
-    await ffmpeg(["-v", "error", "-i", picture, "-i", sound, "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", out],
-      { signal });
+      out, { kbps: LIGHT_KBPS[channels], fast: true, single, duration, picture,
+        onProgress: (p) => onProgress?.(0.48 + p * 0.49, "Сжимаем звук"), signal });
   } finally {
     dropTemp(picture);
-    dropTemp(sound);
   }
 }
 
@@ -319,7 +336,21 @@ const FRAME = 1024;
 const CHUNK_PAD = 64;
 const PARALLEL_MIN_SEC = 180; // короче — одним процессом: выигрыш меньше, чем запуск десятка ffmpeg
 const CORES = Math.max(1, os.availableParallelism?.() ?? os.cpus().length);
-let encoding = 0; // сколько encodeAac идёт кусками прямо сейчас
+// Все копии и сборки делят один бюджет. На слабом ПК кодируем последовательно.
+const budget = Math.max(1, Math.min(24, CORES - Math.ceil(CORES / 8), Math.floor(os.totalmem() / 1024 ** 3 * 1.5)));
+const encoders = limiter(budget);
+let activeEncoders = 0;
+async function withEncoder(signal, run) {
+  const release = await encoders.acquire(signal);
+  activeEncoders++;
+  try {
+    signal?.throwIfAborted();
+    return await run();
+  } finally {
+    activeEncoders--;
+    release();
+  }
+}
 
 /**
  * Отрезки по кадрам: [from, to) — свои, последний открыт до конца. Последующие куски сначала проходят граф
@@ -349,36 +380,53 @@ function chunkPlan(totalFrames, n, r = 0.1) {
   return chunks;
 }
 
-/** Пакеты ADTS из файла (у каждого заголовок со своей длиной). */
-function adtsPackets(buf) {
-  const packets = [];
-  for (let o = 0; o + 7 <= buf.length;) {
-    if (buf[o] !== 0xff || (buf[o + 1] & 0xf0) !== 0xf0) throw new Error("ffmpeg: повреждён кусок звука (ADTS)");
-    const len = ((buf[o + 3] & 3) << 11) | (buf[o + 4] << 3) | (buf[o + 5] >> 5);
-    packets.push(buf.subarray(o, o + len));
-    o += len;
+/** Копируем только свои пакеты. Неполный пакет переносится в следующий блок. */
+export async function appendAdts(file, output, first, end, signal) {
+  let carry = Buffer.alloc(0), index = 0;
+  for await (const block of createReadStream(file, { highWaterMark: 256 * 1024, signal: signal ?? undefined })) {
+    const data = carry.length ? Buffer.concat([carry, block]) : block;
+    let pos = 0, start = -1;
+    while (pos + 7 <= data.length && index < end) {
+      const len = ((data[pos + 3] & 3) << 11) | (data[pos + 4] << 3) | (data[pos + 5] >> 5);
+      if (data[pos] !== 255 || (data[pos + 1] & 0xf0) !== 0xf0 || len < 7) {
+        throw Object.assign(new Error("Повреждён фрагмент звука AAC"), { code: "FFMPEG" });
+      }
+      if (pos + len > data.length) break;
+      if (index >= first && start < 0) start = pos;
+      pos += len;
+      index++;
+    }
+    if (start >= 0) await output.writeFile(data.subarray(start, pos));
+    if (index === end) return;
+    carry = data.subarray(pos);
   }
-  return packets;
+  if (carry.length || index <= first || Number.isFinite(end)) {
+    throw Object.assign(new Error("Неполный фрагмент звука AAC"), { code: "FFMPEG" });
+  }
 }
 
 /**
  * Звук из графа фильтров (выход [mix], RATE Гц) → AAC в m4a, на всех ядрах. inputs — аргументы входов ffmpeg;
  * after — аргументы вывода (метаданные). Короткий звук или мало ядер — одним процессом, как обычно.
  */
-async function encodeAac(inputs, graph, out, { kbps, fast = false, duration, onProgress, signal, after = [] }) {
+async function encodeAac(inputs, graph, out, { kbps, fast = false, single = false, duration, onProgress, signal, picture = null, after = [] }) {
   const codec = ["-c:a", "aac", "-b:a", `${kbps}k`, ...(fast ? ["-aac_coder", "fast"] : [])];
   if (!graph.endsWith("[mix]")) throw new Error("encodeAac: граф должен кончаться выходом [mix]");
   // ядра делятся между видео, которые кодируются одновременно («Копия и сборка» — до 8): иначе 8 видео
   // запустили бы по 16 ffmpeg — 128 процессов, памяти много, а быстрее не станет
-  const n = Math.min(16, Math.floor((CORES - 1) / (encoding + 1)));
+  signal?.throwIfAborted();
+  // На коротком ролике запуск дополнительных процессов дороже выигрыша.
+  const n = single ? 1 : Math.min(16, Math.floor(duration / 22), budget - activeEncoders);
   if (!(duration >= PARALLEL_MIN_SEC) || n < 2) {
-    await withFilterScript(graph, (script) => ffmpeg(["-v", "error", "-stats", ...inputs, FILTER_SCRIPT_FLAG, script,
-      "-map", "[mix]", ...codec, "-movflags", "+faststart", ...after, out], { duration, onProgress, signal }));
+    await withEncoder(signal, () => withFilterScript(graph, (script) => ffmpeg(["-v", "error", "-stats", ...inputs, FILTER_SCRIPT_FLAG, script,
+      ...(picture ? ["-i", picture, "-map", "1:v", "-c:v", "copy"] : []),
+      "-map", "[mix]", ...codec, "-movflags", "+faststart", ...after, out], { duration, onProgress, signal })));
     return;
   }
   const chunks = chunkPlan(Math.ceil((duration * RATE) / FRAME), n);
   // один кусок не вышел — остальные останавливаем
   const stop = new AbortController();
+  setMaxListeners(chunks.length + 2, stop.signal);
   const onAbort = () => stop.abort();
   signal?.addEventListener("abort", onAbort, { once: true });
   const tag = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -388,9 +436,9 @@ async function encodeAac(inputs, graph, out, { kbps, fast = false, duration, onP
   let shown = 0; // ход — не назад: ffmpeg кусков отчитываются вразнобой
   const report = () => {
     shown = Math.max(shown, done.reduce((a, b) => a + b, 0) / chunks.length);
-    onProgress?.(shown);
+    onProgress?.(shown * 0.97);
   };
-  encoding++;
+  let failure;
   try {
     await Promise.all(chunks.map(async ([from, to], i) => {
       const a = Math.max(0, from - CHUNK_PAD); // с какого кадра кусок кодирует (с запасом)
@@ -398,29 +446,36 @@ async function encodeAac(inputs, graph, out, { kbps, fast = false, duration, onP
       const trim = `atrim=start_sample=${a * FRAME}${b === null ? "" : `:end_sample=${b * FRAME}`},asetpts=N/SR/TB`;
       const len = ((b ?? Math.ceil((duration * RATE) / FRAME)) - a) * FRAME / RATE;
       try {
-        await withFilterScript(`${graph.slice(0, -"[mix]".length)},${trim}[mix]`, (script) => ffmpeg([
+        await withEncoder(stop.signal, () => withFilterScript(`${graph.slice(0, -"[mix]".length)},${trim}[mix]`, (script) => ffmpeg([
           "-v", "error", "-stats", ...inputs, FILTER_SCRIPT_FLAG, script, "-map", "[mix]", ...codec, "-f", "adts", files[i],
-        ], { duration: len, onProgress: (p) => { done[i] = p; report(); }, signal: stop.signal }));
+        ], { duration: len, onProgress: (p) => { done[i] = p; report(); }, signal: stop.signal })));
+        done[i] = 1;
+        report();
       } catch (e) {
-        stop.abort();
-        throw e;
+        failure ??= e;
+        stop.abort(); // дождаться закрытия всех процессов до повтора и уборки
       }
     }));
-    const parts = chunks.map(([from, to], i) => {
-      const a = Math.max(0, from - CHUNK_PAD);
-      const packets = adtsPackets(readFileSync(files[i]));
-      // пакет j — сэмплы [a + (j−1)·1024, …): свои — с кадра from; у первого куска — и «разгон» (j = 0)
-      return packets.slice(i === 0 ? 0 : from - a + 1, to === Infinity ? packets.length : to - a + 1);
-    });
-    writeFileSync(joined, Buffer.concat(parts.flat()));
+    if (failure) throw failure;
+    onProgress?.(0.98);
+    signal?.throwIfAborted();
+    const target = await open(joined, "w");
+    try {
+      for (const [i, [from, to]] of chunks.entries()) {
+        const a = Math.max(0, from - CHUNK_PAD);
+        await appendAdts(files[i], target, i === 0 ? 0 : from - a + 1, to - a + 1, signal);
+      }
+    } finally {
+      await target.close();
+    }
     // «разгон» в начале склейки — задержка кодировщика: сдвигаем на него, и m4a помечает его, как при обычном
     // кодировании (проверено: число сэмплов и положение совпадают)
-    await ffmpeg(["-v", "error", "-itsoffset", (-FRAME / RATE).toFixed(6), "-i", joined, "-map", "0:a", "-c", "copy",
+    await ffmpeg(["-v", "error", "-itsoffset", (-FRAME / RATE).toFixed(6), "-i", joined,
+      ...(picture ? ["-i", picture, "-map", "1:v"] : []), "-map", "0:a", "-c", "copy",
       "-movflags", "+faststart", ...after, out], { signal });
   } catch (e) {
     throw signal?.aborted ? new Error("Отменено") : e;
   } finally {
-    encoding--;
     signal?.removeEventListener("abort", onAbort);
     for (const f of [...files, joined]) dropTemp(f);
   }
@@ -431,6 +486,7 @@ async function encodeAac(inputs, graph, out, { kbps, fast = false, duration, onP
  * поэтому у дорожки перевода меряется громкость самой речи. null — если измерить не вышло.
  */
 export async function measureLoudness(file, signal) {
+  signal?.throwIfAborted();
   const log = await new Promise((resolve) => {
     const p = spawn(FFMPEG, ["-hide_banner", "-nostdin", "-i", file, "-map", "0:a:0", "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
       { windowsHide: true });
@@ -455,6 +511,7 @@ export async function measureLoudness(file, signal) {
  */
 const PROFILE_STEP = 0.2; // = 2 значения ebur128 (он пишет каждые 0,1 с)
 export async function loudnessProfile(file, signal) {
+  signal?.throwIfAborted();
   const values = [];
   let integrated = NaN;
   await new Promise((resolve) => {
@@ -513,6 +570,7 @@ export function loudnessDuring(profile, segments) {
  * Ищем тишину (silencedetect) и берём промежутки между ней.
  */
 export async function speechSegments(voice, signal) {
+  signal?.throwIfAborted();
   const log = await new Promise((resolve, reject) => {
     const p = spawn(FFMPEG, ["-hide_banner", "-nostdin", "-i", voice, "-af", "silencedetect=noise=-35dB:d=0.35", "-f", "null", "-"],
       { windowsHide: true });
@@ -657,11 +715,11 @@ function mixFilter(opts, analysis, offset = 0, duration = null, origDelay = 0) {
 /** ffmpeg с графом фильтров из файла (длинный граф не влезает в командную строку Windows). */
 async function withFilterScript(filter, run) {
   const script = tempFile(`filter-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
-  writeFileSync(script, filter);
+  await writeFile(script, filter);
   try {
     return await run(script);
   } finally {
-    rmSync(script, { force: true });
+    dropTemp(script);
   }
 }
 
@@ -711,7 +769,7 @@ export async function mixAudio(orig, voice, out, opts = {}, duration, onProgress
   const src = typeof orig === "string" ? { path: orig, offset: 0 } : orig;
   const { filter, autoGainDb } = mixFilter(opts, analysis, 0, duration, src.offset);
   await encodeAac(["-i", src.path, "-i", voice], filter, out, {
-    kbps: audioKbps("aac", opts.origInfo ?? {}), fast: opts.fastAudio, duration, onProgress, signal,
+    kbps: audioKbps("aac", opts.origInfo ?? {}), fast: opts.fastAudio, single: opts.single, duration, onProgress, signal,
     after: ["-metadata:s:a:0", "language=rus", "-metadata:s:a:0", "title=Перевод"],
   });
   return { autoGainDb };
@@ -737,8 +795,8 @@ export async function renderPreview(orig, voice, start, length, opts = {}, signa
       "-map", "[mix]", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
       out,
     ], { signal }));
-    return { data: readFileSync(out), autoGainDb };
+    return { data: await readFile(out), autoGainDb };
   } finally {
-    rmSync(out, { force: true });
+    dropTemp(out);
   }
 }
