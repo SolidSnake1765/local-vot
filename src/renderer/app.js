@@ -910,7 +910,9 @@ $("cancelAll").onclick = async () => {
 // выключить компьютер после очереди: галочка — только на этот запуск (main её не сохраняет)
 $("shutdownAfter").onchange = () => api.setShutdownAfter($("shutdownAfter").checked);
 // очередь закончилась: отсчёт ведёт main (таймеры свёрнутого окна замедляются), здесь — показ и отмена
-api.on("app:shutdown", async ({ seconds, keepQueue }) => {
+let dismissShutdown = null;
+api.on("app:shutdown", async ({ seconds, keepQueue, cancelled }) => {
+  if (cancelled) return dismissShutdown?.();
   $("shutdownAfter").checked = false;
   let left = seconds;
   const text = () => `Очередь закончилась. Компьютер выключится через ${left} с. `
@@ -920,9 +922,16 @@ api.on("app:shutdown", async ({ seconds, keepQueue }) => {
     $("askText").textContent = text();
   }, 1000);
   // любой ответ (кнопка, Esc, клик мимо) — не выключать: случайно выключить хуже, чем случайно не выключить
-  await askUser({ title: "Выключение компьютера", text: text(), buttons: [{ label: "Не выключать", value: true, kind: "primary" }] });
+  const answer = askUser({ title: "Выключение компьютера", text: text(), buttons: [{ label: "Не выключать", value: true, kind: "primary" }] });
+  let cancelledByMain = false;
+  dismissShutdown = () => {
+    cancelledByMain = true;
+    dismissQuestion?.();
+  };
+  await answer;
+  dismissShutdown = null;
   clearInterval(tick);
-  api.cancelShutdown();
+  if (!cancelledByMain) api.cancelShutdown();
 });
 
 $("testNotification").onclick = async () => {
@@ -934,7 +943,9 @@ $("testNotification").onclick = async () => {
  * Вопрос с вариантами ответа в оформлении программы (вместо системного окна Windows).
  * buttons: [{ label, value, kind: "danger" | "primary" | "ghost" }]; Esc и клик мимо — null.
  */
+let dismissQuestion = null;
 function askUser({ title, text, buttons }) {
+  dismissQuestion?.();
   const modal = $("askModal");
   $("askTitle").textContent = title;
   $("askText").textContent = text;
@@ -942,11 +953,13 @@ function askUser({ title, text, buttons }) {
   box.replaceChildren();
   return new Promise((resolve) => {
     const finish = (value) => {
+      dismissQuestion = null;
       modal.hidden = true;
       document.removeEventListener("keydown", onKey);
       modal.onclick = null;
       resolve(value);
     };
+    dismissQuestion = () => finish(null);
     const onKey = (e) => { if (e.key === "Escape") finish(null); };
     for (const b of buttons) {
       const btn = document.createElement("button");

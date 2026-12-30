@@ -150,8 +150,8 @@ test("список видео между запусками: восстанов�
 });
 
 test("выключить компьютер после очереди: отсчёт, отмена и выключение (без настоящего)", { skip, timeout: 120_000 }, async () => {
-  for (const cancel of [true, false]) {
-    const dir = path.join(base, cancel ? "sd-cancel" : "sd-wait");
+  for (const cancel of [true, "add", false]) {
+    const dir = path.join(base, cancel === "add" ? "sd-add" : cancel ? "sd-cancel" : "sd-wait");
     mkdirSync(path.join(dir, "profile"), { recursive: true });
     const job = { id: id(9), no: 1, file: video, name: "clip.mp4", state: "idle", lively: false, lang: "auto", outputs: [] };
     writeFileSync(path.join(dir, "profile", "queue.json"), JSON.stringify({ version: 1, jobs: [job], order: [job.id] }));
@@ -166,7 +166,12 @@ test("выключить компьютер после очереди: отсч�
       assert.equal(title, "Выключение компьютера");
       assert.equal(await app.evaluate(`document.getElementById("shutdownAfter").checked`), false, "галочка — один раз");
       if (cancel) {
-        await app.evaluate(`[...document.querySelectorAll("#askBtns button")].find((b) => b.textContent === "Не выключать").click()`);
+        if (cancel === "add") {
+          const another = path.join(dir, "another.mp4");
+          copyFileSync(video, another);
+          await app.evaluate(`window.api.addJobs([${JSON.stringify(another)}])`);
+          assert.ok(await app.waitFor('document.getElementById("askModal").hidden'));
+        } else await app.evaluate(`[...document.querySelectorAll("#askBtns button")].find((b) => b.textContent === "Не выключать").click()`);
         assert.equal(await app.waitExit(6000), false, "после отмены программа работает");
         assert.ok(await app.close());
         assert.match(app.log(), /\[выключение\] отменено/);
@@ -368,6 +373,8 @@ test("Повторы в папке и при выборе нескольких �
     return { id: id(i), name, file, state: "idle", outputs: [] };
   });
   copyFileSync(voice, path.join(folder, "clip-1 [RU].m4a"));
+  copyFileSync(video, path.join(folder, "other.mp4"));
+  copyFileSync(voice, path.join(folder, "Other [RU живые, голос].mp3"));
   writeFileSync(path.join(profile, "queue.json"), JSON.stringify({ version: 1, jobs, order: jobs.map(j => j.id) }));
   writeFileSync(path.join(profile, "settings.json"), JSON.stringify({ keepQueue: true, autoStart: false }));
   const app = await launch(dir, 9358);
@@ -375,6 +382,7 @@ test("Повторы в папке и при выборе нескольких �
     assert.ok(await app.waitFor('document.querySelectorAll(".job").length === 32'));
     const repeat = await app.evaluate(`window.api.addJobs([${JSON.stringify(folder)}])`);
     assert.equal(repeat.added.length, 0);
+    assert.match(repeat.note, /уже переведены: 1/);
     assert.equal(new Set(repeat.duplicateIds).size, 32);
     const paths = [jobs[25].file.toUpperCase(), jobs[2].file, jobs[25].file];
     const click = (id) => app.evaluate(`document.getElementById("${id}").click()`);

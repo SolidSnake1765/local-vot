@@ -73,4 +73,23 @@ test("испорченный или чужой файл списка — пус�
   assert.deepEqual(loadQueue(), { jobs: [], order: [] });
 });
 
+test("Длинный список сохраняет порядок и паузу, а сбой посреди записи оставляет прошлый список целым", async () => {
+  const jobs = Array.from({ length: 305 }, (_, i) => ({ id: String(i), name: "клип".repeat(900), state: "queued" }));
+  const order = jobs.map(j => j.id).reverse();
+  await saveQueue(jobs, order, true);
+  const loaded = loadQueue();
+  assert.equal(loaded.paused, true);
+  assert.deepEqual(loaded.order, order);
+  assert.deepEqual(loaded.jobs.map(j => j.name), jobs.map(j => j.name));
+  await assert.rejects(saveQueue([...jobs, { id: "bad", broken: 1n }], []));
+  assert.deepEqual(loadQueue().order, order);
+  assert.equal(existsSync(path.join(dir, "queue.json.tmp")), false);
+});
+
+test("Повреждённая запись не сбрасывает остальные видео", () => {
+  const jobs = [null, { id: "a" }, { id: ".." }, { id: "b" }];
+  writeFileSync(path.join(dir, "queue.json"), JSON.stringify({ version: 1, jobs }));
+  assert.deepEqual(loadQueue().jobs.map(j => j.id), ["a", "b"]);
+});
+
 test.after(() => rmSync(dir, { recursive: true, force: true }));

@@ -4,7 +4,7 @@
 // временной папки, при запуске он не чистится). Недоделанные видео при следующем запуске продолжаются.
 import { app } from "electron";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { rename, writeFile } from "node:fs/promises";
+import { open, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const VERSION = 1;
@@ -21,7 +21,8 @@ const FIELDS = ["id", "no", "file", "name", "bytes", "lively", "lang", "diskPath
  */
 const savedProfiles = new WeakMap();
 export function serializeJob(job, profileFile) {
-  const rec = Object.fromEntries(FIELDS.map((k) => [k, job[k] ?? null]));
+  const rec = {};
+  for (const key of FIELDS) rec[key] = job[key] ?? null;
   rec.state = ["queued", "running"].includes(job.state) || job.resume ? "queued" : job.state;
   if (job.resume && job.resumeMode) rec.mode = job.resumeMode;
   rec.translation = job.translation ?? null;
@@ -40,12 +41,13 @@ export function deserializeJob(rec) {
   else if (t?.subs && !existsSync(t.subs)) job.translation = { ...t, subs: null };
   job.origProfile = null;
   const p = rec.origProfile;
-  if (p?.file && existsSync(p.file)) {
+  if (p?.file) {
     try {
       const buf = readFileSync(p.file);
       if (buf.length && buf.length % Float32Array.BYTES_PER_ELEMENT === 0) {
         job.origProfile = { integrated: p.integrated, step: p.step,
-          m: new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length)) };
+          m: buf.byteOffset % 4 === 0 ? new Float32Array(buf.buffer, buf.byteOffset, buf.length / 4)
+            : new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length)) };
         savedProfiles.set(job.origProfile, p.file);
       }
     } catch { /* повреждение кэша одного видео не должно лишить пользователя всей очереди */ }
@@ -60,7 +62,12 @@ export function loadQueue() {
   try {
     const data = JSON.parse(readFileSync(queueFile(), "utf8"));
     if (data?.version !== VERSION || !Array.isArray(data.jobs)) return null;
-    return { ...(data.paused === true && { paused: true }), jobs: data.jobs.map(deserializeJob), order: Array.isArray(data.order) ? data.order : [] };
+    const jobs = [];
+    for (const rec of data.jobs) {
+      if (!rec || typeof rec.id !== "string" || !rec.id || /[\\/:]/.test(rec.id) || rec.id === "." || rec.id === "..") continue;
+      jobs.push(deserializeJob(rec));
+    }
+    return { ...(data.paused === true && { paused: true }), jobs, order: Array.isArray(data.order) ? data.order : [] };
   } catch {
     return null;
   }
@@ -70,24 +77,37 @@ export function loadQueue() {
 export async function saveQueue(records, order, paused = false) {
   const target = queueFile();
   const tmp = `${target}.tmp`;
-  // Профиль записывается один раз. Не опрашиваем диск для сотен уже сохранённых карточек.
-  const chunks = [];
-  for (const [i, rec] of records.entries()) {
-    const profile = rec.profileData;
-    const file = rec.origProfile?.file;
-    if (profile && file && savedProfiles.get(profile) !== file) {
-      try {
-        await writeFile(file, profile.m);
-        savedProfiles.set(profile, file);
-      } catch {
-        rec.origProfile = null;
+  // Пишем небольшими порциями. Даже при длинных переводах не держим второй полный JSON в памяти.
+  const handle = await open(tmp, "w");
+  try {
+    try {
+      let chunk = `{"version":${VERSION},"paused":${Boolean(paused)},"jobs":[`;
+      for (const [i, rec] of records.entries()) {
+        const profile = rec.profileData;
+        const file = rec.origProfile?.file;
+        if (profile && file && savedProfiles.get(profile) !== file) {
+          try {
+            await writeFile(file, profile.m);
+            savedProfiles.set(profile, file);
+          } catch {
+            rec.origProfile = null;
+          }
+        }
+        chunk += (i ? "," : "") + JSON.stringify(rec);
+        if (chunk.length >= 256 * 1024 || i % 128 === 127) {
+          await handle.writeFile(chunk);
+          chunk = "";
+        }
       }
+      await handle.writeFile(chunk + `],"order":${JSON.stringify(order)}}`);
+    } finally {
+      await handle.close();
     }
-    chunks.push(JSON.stringify(rec));
-    if (i % 20 === 19) await new Promise((resolve) => setImmediate(resolve));
+    await rename(tmp, target);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw e;
   }
-  await writeFile(tmp, `{"version":${VERSION},"paused":${Boolean(paused)},"jobs":[${chunks.join(",")}],"order":${JSON.stringify(order)}}`);
-  await rename(tmp, target);
 }
 
 export function removeQueueFile() {

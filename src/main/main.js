@@ -61,6 +61,7 @@ const queue = [];
 let jobCounter = 0; // номер видео в журнале: «видео #3» вместо имени файла
 // порядок карточек в списке (id сверху вниз): очередь выполняется в этом порядке, его меняют перетаскиванием
 let order = [];
+let queuePositions = new Map();
 // видео, которые переводятся прямо сейчас: id → промис (при выходе ждём, пока они закроют ссылки)
 const running = new Map();
 // из них — занявшие место в «Одновременно переводить» (копия, загрузка, перевод); собирающиеся его уже отдали
@@ -99,6 +100,7 @@ function progressSender(id) {
 }
 
 function enqueue(job, mode = "translate", replace = false) {
+  cancelCountdown();
   previewControllers.get(job.id)?.abort();
   job.controller = new AbortController();
   job.mode = mode;
@@ -114,8 +116,8 @@ function enqueue(job, mode = "translate", replace = false) {
 
 /** Очередь — в порядке карточек в списке. */
 function sortQueue() {
-  const pos = new Map(order.map((id, i) => [id, i]));
-  queue.sort((a, b) => (pos.get(a.id) ?? Infinity) - (pos.get(b.id) ?? Infinity));
+  queuePositions = new Map(order.map((id, i) => [id, i]));
+  queue.sort((a, b) => queuePositions.get(a.id) - queuePositions.get(b.id));
 }
 
 /** Видео ни разу не запускалось (нет ни перевода, ни копии на Диске, ни файлов) — можно вернуть в «ожидает». */
@@ -176,7 +178,7 @@ async function runOne(job) {
   // в порядке списка. Пересборке и видео, чья копия уже на Диске, облегчённая копия не нужна
   // место в списке — приоритет у диска: из ожидающих первым идёт видео выше по списку (учитывает и
   // перетаскивание, пока ждёт); видео уже убрали из списка — в самый конец
-  const listPosition = () => { const i = order.indexOf(job.id); return i < 0 ? Infinity : i; };
+  const listPosition = () => queuePositions.get(job.id) ?? Infinity;
   const lightTurn = job.mode === "remux" || (job.diskPath && cloudOf(job.diskPath) === currentCloud())
     ? null : reserveDiskTurn(job.controller.signal, listPosition);
   lightTurn?.catch(() => {}); // отмена в ожидании — не ошибка
@@ -240,6 +242,7 @@ async function runOne(job) {
     job.sound = soundUsed;
     job.savedSound = soundUsed;
     job.state = "done";
+    job.resume = false; // успели закончить сохранение во время закрытия окна
     job.voiceUsed = lively;
     job.langUsed = lang;
     log.info(scope, `готово за ${Math.round((Date.now() - t0) / 1000)} с: ${files.map((p) => path.extname(p)).join(", ")}`
@@ -322,12 +325,14 @@ ipcMain.handle("app:setShutdownAfter", (_e, on) => {
   shutdownAfter = !queuePaused && Boolean(on);
   log.info("выключение", shutdownAfter ? "выключить компьютер после очереди — включено" : "выключить компьютер после очереди — выключено");
 });
-ipcMain.handle("app:cancelShutdown", () => {
+function cancelCountdown() {
   if (!shutdownTimer) return;
   clearTimeout(shutdownTimer);
   shutdownTimer = null;
+  send("app:shutdown", { cancelled: true });
   log.info("выключение", "отменено");
-});
+}
+ipcMain.handle("app:cancelShutdown", cancelCountdown);
 
 /**
  * В облаке cloud не хватает места для новой копии — убираем копии видео, которые сейчас не переводятся
@@ -366,8 +371,12 @@ function persistNow() {
   persistTimer = null;
   persistChain = persistChain.then(async () => {
     if (!loadSettings().keepQueue) return;
-    const list = order.map((id) => jobs.get(id)).filter(Boolean);
-    await saveQueue(list.map((j) => serializeJob(j, profilePath(j.id))), [...order], queuePaused);
+    const snapshot = [...order];
+    const records = snapshot.map(id => {
+      const job = jobs.get(id);
+      return serializeJob(job, job.origProfile ? profilePath(id) : null);
+    });
+    await saveQueue(records, snapshot, queuePaused);
   }).catch((e) => log.warn("очередь", "список видео не сохранён", e));
   return persistChain;
 }
@@ -382,8 +391,10 @@ function cleanWorkRoot(keepIds) {
       return;
     }
     for (const name of readdirSync(root)) if (name !== "cache") rmSync(path.join(root, name), { recursive: true, force: true });
+    const keep = new Set(keepIds);
     for (const name of readdirSync(cache)) {
-      if (!keepIds.some((id) => name.startsWith(id))) rmSync(path.join(cache, name), { recursive: true, force: true });
+      const id = name.replace(/-(?:orig\.mka|profile\.f32)$/, "");
+      if (!keep.has(id)) rmSync(path.join(cache, name), { recursive: true, force: true });
     }
   } catch (e) {
     if (e.code !== "ENOENT") log.warn("запуск", "временные файлы прошлого запуска убраны не все", e);
@@ -393,7 +404,11 @@ function cleanWorkRoot(keepIds) {
 /** Видео прошлого запуска — в список; недоделанные — в очередь (продолжатся, когда окно покажет список). */
 function restoreJobs(saved) {
   for (const rec of saved.jobs) {
+    if (typeof rec.file !== "string" || !rec.file) continue;
     const job = { ...rec, controller: new AbortController(), no: ++jobCounter };
+    job.name ||= path.basename(job.file);
+    if (!Array.isArray(job.outputs)) job.outputs = [];
+    if (job.translation?.analysis && !Array.isArray(job.translation.analysis.segments)) job.translation.analysis = null;
     if (job.state !== "queued" || (job.mode === "remux" && !job.translation)) job.mode = "translate";
     job.mode ??= "translate";
     job.lang ??= "auto";
@@ -402,6 +417,7 @@ function restoreJobs(saved) {
   }
   order = [...new Set([...saved.order.filter((id) => jobs.has(id)), ...jobs.keys()])];
   for (const id of order) if (jobs.get(id).state === "queued") queue.push(jobs.get(id));
+  sortQueue();
   sizesToRefresh = [...jobs.values()];
   holdQueue = queue.length > 0;
   queuePaused = holdQueue && saved.paused === true;
@@ -498,19 +514,24 @@ const isVideo = (file) => VIDEO_EXT.includes(path.extname(file).slice(1).toLower
 // наши же результаты: «имя [RU].mkv», «имя [RU живые] (2).mkv» — их переводить не надо
 const isOurOutput = (file) => /\[RU[^\]]*\]( \(\d+\))?$/.test(path.parse(file).name);
 
-/**
- * Перевод этого видео уже лежит рядом с ним или в папке сохранения (любой из наших файлов).
- * existing — все файлы этих папок (полные пути в нижнем регистре): папку читаем один раз, а не
- * проверяем каждое возможное имя на диске — на жёстком диске это сотни обращений на каждое видео.
- */
-function alreadyTranslated(file, outputDir, existing) {
-  const { dir, name } = path.parse(file);
-  const names = [];
-  for (const tag of ["RU", "RU живые"]) {
-    names.push(...VIDEO_EXT.map((e) => `${name} [${tag}].${e}`), `${name} [${tag}].m4a`, `${name} [${tag}, голос].mp3`);
+// Один проход по найденным результатам вместо перебора всех форматов и голосов для каждого видео.
+const byFileName = new Intl.Collator("ru", { numeric: true }).compare;
+function translatedSources(files) {
+  const sources = new Set();
+  for (const file of files) {
+    if (!file.includes("[")) continue;
+    const { dir, name, ext } = path.parse(file.toLowerCase());
+    const suffix = ext === ".m4a" || VIDEO_EXT.includes(ext.slice(1)) ? / \[ru(?: живые)?\]$/
+      : ext === ".mp3" ? / \[ru(?: живые)?, голос\]$/ : ext === ".srt" ? / \[ru\]$/ : null;
+    if (suffix?.test(name)) sources.add(path.join(dir, name.replace(suffix, "")));
   }
-  names.push(`${name} [RU].srt`);
-  return [dir, outputDir].filter(Boolean).some((d) => names.some((n) => existing.has(path.join(d, n).toLowerCase())));
+  return sources;
+}
+
+function alreadyTranslated(file, outputDir, nearby, output) {
+  const { dir, name } = path.parse(file);
+  return nearby.has(path.join(dir, name).toLowerCase()) ||
+    (output && output.has(path.join(outputDir, name).toLowerCase()));
 }
 
 /** Все файлы папки, включая вложенные (полные пути); нет доступа — пусто. */
@@ -607,13 +628,13 @@ async function addJobs(paths) {
       continue;
     }
     const all = await filesInFolder(p);
-    if (settings.outputDir && !outputFiles) outputFiles = await filesInFolder(settings.outputDir, false);
-    const existing = new Set([...all, ...(outputFiles ?? [])].map((f) => f.toLowerCase()));
-    const found = all.filter(isVideo).sort((a, b) => a.localeCompare(b, "ru", { numeric: true }));
+    if (settings.outputDir && !outputFiles) outputFiles = translatedSources(await filesInFolder(settings.outputDir, false));
+    const existing = translatedSources(all);
+    const found = all.filter(isVideo).sort(byFileName);
     if (!found.length) foldersEmpty++;
     for (const file of found) {
       if (isOurOutput(file)) skippedInFolders.push([file, "outputs"]);
-      else if (alreadyTranslated(file, settings.outputDir, existing)) skippedInFolders.push([file, "translated"]);
+      else if (alreadyTranslated(file, settings.outputDir, existing, outputFiles)) skippedInFolders.push([file, "translated"]);
       else files.push(file);
     }
   }
@@ -648,10 +669,12 @@ async function addJobs(paths) {
       controller: new AbortController(), lively, lang, diskPath: null, duration: null, voiceUsed: null, langUsed: null };
     inList.set(key, job.id);
     jobs.set(job.id, job);
+    queuePositions.set(job.id, order.length);
     order.push(job.id);
     if (settings.autoStart) queue.push(job);
     added.push(publicJob(job));
   }
+  if (added.length) cancelCountdown();
   pump();
   schedulePersist();
   skipped.inList = duplicates.size;
@@ -686,7 +709,7 @@ const previewControllers = new Map(); // id → AbortController текущей �
  */
 function previewInfo(job) {
   if (!job.translation?.analysis) return null;
-  const first = job.translation.analysis.segments[0]?.[0] ?? 0;
+  const first = job.translation.analysis.segments?.[0]?.[0] ?? 0;
   return { duration: job.duration, start: Math.max(0, first - 1), length: PREVIEW_SECONDS,
     sound: job.sound ?? pickSound(loadSettings()), savedSound: job.savedSound ?? null };
 }
@@ -1026,6 +1049,7 @@ function dropJob(job, bulk = false) {
     const i = queue.indexOf(job);
     if (i >= 0) queue.splice(i, 1);
     order = order.filter((x) => x !== job.id);
+    sortQueue();
   }
   removeTranslationCache(job);
   removeDiskCopy(job);
@@ -1055,6 +1079,7 @@ ipcMain.handle("jobs:clear", (_e, mode) => {
   let kept = 0;
   for (const job of queue) if (jobs.has(job.id)) queue[kept++] = job;
   queue.length = kept;
+  sortQueue();
   resetEmptyQueue();
   log.info("очередь", `очищено видео: ${targets.length}`);
   return targets.map((j) => j.id);
