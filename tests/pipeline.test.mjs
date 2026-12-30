@@ -2,7 +2,7 @@
 // предел длины, месячный лимит Диска, одновременные копии и сборки.
 import { test, mock, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -52,8 +52,13 @@ mock.module(src("media.js"), { namedExports: {
     if (world.failLight && !opts.single) throw Object.assign(new Error("AAC interrupted"), { code: "FFMPEG" });
     await enter("light", world.lightSec); writeFileSync(light, "x"); },
   loudnessProfile: async () => ({ integrated: -20, step: 0.2, m: new Float32Array(4) }), audioOffset: async () => 0,
-  analyzeVoice: async () => ({ loudness: -18, segments: [] }), audioKbps: () => 128, videoPlan: () => ({}), mkvPlan: () => ({}),
-  mux: async () => ({}), mixAudio: async (_orig, _audio, out, opts) => {
+  analyzeVoice: async () => {
+    if (world.badVoice) throw new Error("Повреждённый перевод");
+    return { loudness: -18, segments: [] };
+  },
+  audioKbps: () => 128, videoPlan: () => ({ ext: "mkv", voice: "aac" }), mkvPlan: () => ({}),
+  mux: async () => { if (world.failMux) throw new Error("Сбой видео"); return {}; },
+  mixAudio: async (_orig, _audio, out, opts) => {
     if (world.failSave && !opts.single) throw Object.assign(new Error("ffmpeg stopped"), { code: "FFMPEG" });
     await enter("save", world.saveSec);
     writeFileSync(out, "mix");
@@ -275,6 +280,34 @@ test("Два одноимённых видео параллельно получ
     assert.ok(results.every((r) => r.ok));
     assert.equal(new Set(results.flatMap((r) => r.r.outputs)).size, 4);
   } finally { settings.saveAudio = false; }
+});
+
+test("Сбой сборки видео сохраняет готовую дорожку в списке, не меняет чужой файл", async () => {
+  settings.saveAudio = settings.saveVideo = world.failMux = true;
+  try {
+    const file = path.join(root, "partial.mp4");
+    writeFileSync(file, "src");
+    const previous = path.join(settings.outputDir, "partial [RU].m4a");
+    mkdirSync(settings.outputDir, { recursive: true });
+    writeFileSync(previous, "previous");
+    const t = await run({ file, outputs: [previous] });
+    assert.equal(t.error, "Сбой видео");
+    assert.equal(t.job.outputs.length, 2);
+    assert.equal(readFileSync(previous, "utf8"), "previous");
+    assert.equal(readFileSync(t.job.outputs[1], "utf8"), "mix");
+    assert.equal(existsSync(path.join(settings.outputDir, "partial [RU].mkv")), false);
+  } finally { settings.saveAudio = settings.saveVideo = world.failMux = false; }
+});
+
+test("Ошибка анализа нового голоса не предлагает сохранить прежний как новый", async () => {
+  world.badVoice = true;
+  try {
+    const translation = { audio: "old.mp3" };
+    const t = await run({ translation });
+    assert.equal(t.job.translation, translation);
+    assert.equal(t.card.findLast(p => p.state === "error").step, "translate");
+    assert.ok(!t.card.some(p => p.step === "save"));
+  } finally { world.badVoice = false; }
 });
 
 test.after(() => rmSync(root, { recursive: true, force: true }));

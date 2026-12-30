@@ -243,7 +243,9 @@ test("Ошибка сохранения — основной вариант по
   mkdirSync(cache, { recursive: true });
   const audio = path.join(cache, "voice.ru.mp3");
   writeFileSync(audio, "test audio");
-  const job = { id: id(8), file: video, name: "clip.mp4", state: "error", error: "ffmpeg", outputs: [],
+  // Старый файл удалён вручную. По тому же пути появится новый — его нельзя отправить в Корзину.
+  const previous = path.join(dir, "clip [RU живые, голос].mp3");
+  const job = { id: id(8), file: video, name: "clip.mp4", state: "error", error: "ffmpeg", outputs: [previous],
     steps: { save: { state: "error", detail: "ffmpeg" } },
     translation: { audio, lang: "ja", lively: true, analysis: { loudness: -18, segments: [] } } };
   writeFileSync(path.join(profile, "queue.json"), JSON.stringify({ version: 1, jobs: [job], order: [job.id] }));
@@ -255,7 +257,8 @@ test("Ошибка сохранения — основной вариант по
     assert.ok(await app.waitFor('document.querySelector(".job")?.dataset.state === "done"'));
     assert.ok(await app.waitFor('document.querySelector(".output-size")?.textContent === "10 Б"'));
     assert.doesNotMatch(app.log(), /ERROR +\[окно\]/);
-    assert.equal(readFileSync(path.join(dir, "clip [RU живые, голос].mp3"), "utf8"), "test audio");
+    assert.equal(readFileSync(previous, "utf8"), "test audio");
+    assert.equal(await app.evaluate(`document.querySelectorAll(".output").length`), 1);
     assert.ok(await app.close());
   } finally { app.kill(); }
 });

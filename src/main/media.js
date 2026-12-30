@@ -704,8 +704,8 @@ async function withFilterScript(filter, run) {
  * @returns { autoGainDb } — на сколько подстроен перевод (null — без подстройки)
  */
 export async function mux(video, voice, subs, out, opts = {}, duration, onProgress, signal, plan = mkvPlan("")) {
-  const analysis = opts.voiceAnalysis ?? await analyzeVoice(voice, signal);
   const premixed = opts.premixed && plan.voice === "aac" ? opts.premixed : null;
+  const analysis = premixed ? null : opts.voiceAnalysis ?? await analyzeVoice(voice, signal);
   const { filter, autoGainDb } = premixed ? { autoGainDb: opts.premixedGain ?? null }
     : mixFilter(opts, analysis, 0, duration, opts.origOffset ?? 0);
   const withSubs = Boolean(subs && plan.subs);
@@ -730,7 +730,10 @@ export async function mux(video, voice, subs, out, opts = {}, duration, onProgre
     "-disposition:a:0", "default", "-disposition:a:1", "0",
     out,
   ], { duration, onProgress, signal });
-  await (premixed ? run(null) : withFilterScript(filter, run));
+  // Простая упаковка готовых дорожек не занимает слот кодировщика.
+  const build = () => premixed ? run(null) : withFilterScript(filter, run);
+  if (premixed && plan.origCodec === "copy") await build();
+  else await withAudioSlot(signal, build);
   return { autoGainDb };
 }
 

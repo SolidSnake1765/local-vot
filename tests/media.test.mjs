@@ -202,6 +202,27 @@ test("формат «Всегда MP4»: картинка копируется �
   assert.deepEqual(b, a, "картинка не пережата");
 });
 
+test("15 одновременных сборок из готовой дорожки дают по два звуковых потока", { skip }, async () => {
+  const video = path.join(dir, "parallel.mp4");
+  const mixed = path.join(dir, "parallel.m4a");
+  await ff(["-f", "lavfi", "-i", "color=c=gray:s=160x90:r=10", "-i", orig, "-t", "8",
+    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", video]);
+  await ff(["-i", voice, "-t", "8", "-c:a", "aac", mixed]);
+  const files = Array.from({ length: 15 }, (_, i) => path.join(dir, `parallel-${i}.mp4`));
+  const results = await Promise.allSettled(files.map(out => media.mux(video, null, null, out,
+    opts({ premixed: mixed, premixedGain: 2 }), 8, null, null, media.videoPlan("mp4", "aac", "mp4"))));
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
+    assert.equal(result.value.autoGainDb, 2);
+  }
+  for (const out of files) {
+    const streams = (await ff(["-i", out, "-map", "0", "-c", "copy", "-f", "null", "-"])).split("Stream mapping:")[0];
+    assert.match(streams, /Video: h264/);
+    assert.equal(streams.match(/Audio: aac/g)?.length, 2);
+    assert.match(streams, /Duration: 00:00:08/);
+  }
+});
+
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
 test("FFmpeg: статистика не скрывает ошибку, а код прерывания виден даже без текста", () => {

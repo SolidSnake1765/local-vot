@@ -185,6 +185,7 @@ async function runOne(job) {
   job.state = "running";
   send("job:update", { id: job.id, state: "running" });
   const scope = `видео #${job.no}`;
+  const priorOutputs = job.outputs;
   const t0 = Date.now();
   let progress = null; // ход работы в окно (см. progressSender); перед итогом — сначала накопленное
   log.info(scope, job.mode === "remux" ? "пересборка из готового перевода"
@@ -266,7 +267,9 @@ async function runOne(job) {
     // перевод получен, а сохранить не вышло — звук для карточки всё равно закрепляем (от настроек по умолчанию)
     if (job.translation && !job.sound) job.sound = pickSound(loadSettings());
     send("job:update", { id: job.id, state: job.state, error: job.state === "error" ? e.message : "", lively: job.lively, lang: job.lang,
-      hasTranslation: Boolean(job.translation), preview: previewInfo(job) });
+      hasTranslation: Boolean(job.translation), preview: previewInfo(job),
+      ...(priorOutputs !== job.outputs && { outputs: job.outputs }) });
+    if (priorOutputs !== job.outputs) refreshSizes([job]);
   } finally {
     lightTurn?.then((release) => release(), () => {}); // не дошли до копии (ошибка, отмена) — место отдаём
     job.mode = "translate";
@@ -407,7 +410,7 @@ function restoreJobs(saved) {
     if (typeof rec.file !== "string" || !rec.file) continue;
     const job = { ...rec, controller: new AbortController(), no: ++jobCounter };
     job.name ||= path.basename(job.file);
-    if (!Array.isArray(job.outputs)) job.outputs = [];
+    job.outputs = Array.isArray(job.outputs) ? job.outputs.filter(p => typeof p === "string" && p) : [];
     if (job.translation?.analysis && !Array.isArray(job.translation.analysis.segments)) job.translation.analysis = null;
     if (job.state !== "queued" || (job.mode === "remux" && !job.translation)) job.mode = "translate";
     job.mode ??= "translate";
@@ -556,10 +559,17 @@ async function replaceOutputs(old, fresh) {
   const kind = (p) => (VIDEO_EXT.includes(ext(p).slice(1)) ? "video" : ext(p));
   const kinds = new Set(fresh.map(kind));
   const files = [...fresh];
+  const renamed = new Set();
   const kept = [];
+  // Удалённый вручную результат мог освободить имя для свежего файла.
+  // Также не трогаем одно и то же имя дважды, включая различия регистра в Windows.
+  const key = p => path.resolve(p).toLowerCase();
+  const seen = new Set(fresh.map(key));
   let stuck = 0;
   for (const p of old) {
-    if (!(await stat(p).catch(() => null))) continue;
+    if (seen.has(key(p))) continue;
+    seen.add(key(p));
+    if (!(await stat(p).catch(() => null))?.isFile()) continue;
     if (!kinds.has(kind(p))) {
       kept.push(p);
       continue;
@@ -571,11 +581,12 @@ async function replaceOutputs(old, fresh) {
       stuck++;
       continue;
     }
-    const i = files.findIndex((n) => ext(n) === ext(p) && base(n) === base(p));
+    const i = files.findIndex((n, index) => !renamed.has(index) && ext(n) === ext(p) && base(n) === base(p));
     if (i < 0) continue;
     try {
       await rename(files[i], p);
       files[i] = p;
+      renamed.add(i);
     } catch { /* остаётся с номером — не страшно */ }
   }
   return { files: [...kept, ...files], stuck };
