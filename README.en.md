@@ -52,20 +52,24 @@ add a video, press "Start", get the translated video.
 ## Features
 
 - **Voice-over** — the original sound is lowered while the translation speaks and plays at full volume in pauses.
-- **Lively voices** — translation voices that sound like the original speakers (English only; if the video speaks
-  another language, the app translates it with regular voices and auto-detection by itself).
-- **10 source languages** with auto-detection: English, German, French, Spanish, Italian, Japanese,
+- **Lively voices** aim to preserve the speakers' intonation. Select a language or use auto-detection.
+  Each video card shows which voices Yandex returned.
+- **9 source languages** with auto-detection — English, German, French, Spanish, Italian, Japanese,
   Chinese, Korean, Arabic. The app warns you if the language is set wrong.
 - **No censorship** — translates any video.
 - **Queue** — add whole folders, reorder by drag-and-drop, press "Start all". Already translated videos are skipped.
   Video thumbnails like in Windows Explorer and a "Show in folder" button; progress counter and overall bar (stays
-  visible while you scroll the list), "Cancel all", "Clear". Stays smooth even with a hundred videos.
+  visible while you scroll the list), "Cancel all", "Clear".
   The list can be **kept between launches** — unfinished videos continue by themselves; the app can **shut down
   the PC when the queue is done**.
-- **Several videos at once** — up to 8 translated by Yandex simultaneously; preparing light copies and assembling
-  finished videos also run in parallel without waiting for each other, so new videos head to Yandex while others
-  are being assembled. A "one at a time" mode is there for slow PCs and hard drives (HDD). Audio is encoded
-  **on all CPU cores**: the track of a two-hour video takes tens of seconds, not minutes.
+- **1 to 15 simultaneous translations.** Change the limit without interrupting active jobs.
+  Yandex may queue new requests. A separate setting controls local preparation and assembly.
+  For slower computers and hard drives, choose one at a time.
+- **Progress.** Downloads show the amount received, speed and percentage when the size is known.
+  Saving shows an estimate for the current phase after a few speed measurements.
+  If audio processing fails, the app can retry once with a lower load.
+  After a save error, use "Retry saving" to reuse the downloaded translation without contacting Yandex again.
+- **Holiday theme.** Snow falls from December 1 through January 30. You can also switch the theme on or off manually.
 - **Windows notifications** — when a video or the whole queue is done (if the window is minimized); can be turned off.
 - **16 formats**: MP4, MKV, MOV, AVI, WebM, M4V, WMV, FLV, TS, MPG, MPEG, M2TS, MTS, 3GP, VOB, OGV.
   The result is saved in the same format as the source, or always MP4 / always MKV — your choice; the picture is never re-encoded.
@@ -147,7 +151,9 @@ Finished files are saved next to the source video (or in the chosen folder) with
   When the limit is reached, the app says so: wait until it resets (30 days after the first upload), sign in with
   another Yandex account or get more Disk space. The free plan also limits a single file to 1 GB; copies of videos
   up to 4 hours fit. Google Drive has no such limit.
-- **Lively voices** are available for English only; if they fail, the app translates with regular voices.
+- **Lively voices** require a Yandex sign-in. [Yandex lists eight languages](https://browser.yandex.ru/c/watch-video) —
+  English, German, French, Spanish, Italian, Japanese, Chinese and Korean.
+  If lively voices are unavailable, the app tries regular voices.
 - **To revoke the app's access** to your account, use [Yandex ID](https://id.yandex.ru) or your
   [Google account](https://myaccount.google.com/permissions) — in the list of apps you have allowed access.
   «Выйти» (Sign out) in the app revokes Google access by itself.
