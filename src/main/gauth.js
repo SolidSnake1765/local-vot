@@ -86,6 +86,8 @@ async function refresh(token) {
   if (!tok.ok) return null; // отозвали доступ или ключ устарел — нужен новый вход
   // ключ для обновления Google при обновлении обычно не присылает — сохраняем прежний
   const fresh = { ...token, ...tok.data, refresh_token: tok.data.refresh_token ?? token.refresh_token, obtained_at: Date.now() };
+  // Запоздалый ответ не должен вернуть старый аккаунт после выхода или нового входа.
+  if (store.load() !== token) return null;
   store.save(fresh);
   return fresh;
 }

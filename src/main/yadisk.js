@@ -1,6 +1,7 @@
 // Яндекс Диск через официальный REST API: загрузка в папку приложения
 // («Приложения/<имя приложения>»), публикация, снятие публикации, удаление.
 import { createReadStream, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import https from "node:https";
 import path from "node:path";
 import { log } from "./log.js";
@@ -72,6 +73,7 @@ function putFile(href, file, onProgress, signal) {
   const size = statSync(file).size;
   return new Promise((resolve, reject) => {
     const req = https.request(href, { method: "PUT", headers: { "Content-Length": size }, signal }, (res) => {
+      res.on("error", (e) => reject(Object.assign(e, { retry: true })));
       let body = "";
       res.on("data", (d) => { body += d; });
       res.on("end", () => {
@@ -89,21 +91,26 @@ function putFile(href, file, onProgress, signal) {
     req.on("error", (e) => reject(signal?.aborted ? new Error("Отменено") : Object.assign(e, { retry: true })));
     let sent = 0;
     const stream = createReadStream(file, { highWaterMark: 64 * 1024 });
+    let reportedAt = -Infinity;
     stream.on("data", (chunk) => {
       sent += chunk.length;
-      onProgress?.({ phase: "sending", sent, size });
+      if (sent === size || performance.now() - reportedAt >= 120) {
+        reportedAt = performance.now();
+        onProgress?.({ phase: "sending", sent, size });
+      }
     });
     // Если ограничение скорости всё же сработало, байты уходят из программы за секунды (их забирает
     // сеть / VPN-клиент), а сервер отвечает «принято» минуты спустя — это отдельная фаза ожидания.
     stream.on("end", () => onProgress?.({ phase: "waiting", sent: size, size }));
-    stream.on("error", reject);
+    req.on("close", () => stream.destroy());
+    stream.on("error", (e) => { reject(e); req.destroy(); });
     stream.pipe(req);
   });
 }
 
 /** Загружает файл в папку приложения, возвращает путь на Диске (app:/...). */
 export async function upload(token, file, onProgress, signal) {
-  const diskPath = `app:/${Date.now()}-${path.basename(file).replace(/[^\w.-]+/g, "_")}`;
+  const diskPath = `app:/${Date.now()}-${randomUUID()}-${path.basename(file).replace(/[^\w.-]+/g, "_")}`;
   // обрыв связи или 5xx посреди загрузки (было: 504) — заново, с новой ссылкой; отказы по сути (лимит, место,
   // размер) — сразу
   for (let attempt = 0; ; attempt++) {

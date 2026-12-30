@@ -93,6 +93,7 @@ function putFile(session, file, onProgress, signal) {
   return new Promise((resolve, reject) => {
     // Google даёт адрес https; http — только у подставного сервера в проверках (tests/gdrive.test.mjs)
     const req = (session.startsWith("http:") ? http : https).request(session, { method: "PUT", headers: { "Content-Length": size, "Content-Type": "video/mp4" }, signal }, (res) => {
+      res.on("error", (e) => reject(Object.assign(e, { retry: true })));
       let body = "";
       res.on("data", (d) => { body += d; });
       res.on("end", () => {
@@ -105,12 +106,17 @@ function putFile(session, file, onProgress, signal) {
     req.on("error", (e) => reject(signal?.aborted ? new Error("Отменено") : Object.assign(e, { retry: true })));
     let sent = 0;
     const stream = createReadStream(file, { highWaterMark: 64 * 1024 });
+    let reportedAt = -Infinity;
     stream.on("data", (chunk) => {
       sent += chunk.length;
-      onProgress?.({ phase: "sending", sent, size });
+      if (sent === size || performance.now() - reportedAt >= 120) {
+        reportedAt = performance.now();
+        onProgress?.({ phase: "sending", sent, size });
+      }
     });
     stream.on("end", () => onProgress?.({ phase: "waiting", sent: size, size }));
-    stream.on("error", reject);
+    req.on("close", () => stream.destroy());
+    stream.on("error", (e) => { reject(e); req.destroy(); });
     stream.pipe(req);
   });
 }
