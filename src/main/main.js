@@ -124,6 +124,26 @@ const neverRan = (job) => !job.translation && !job.diskPath && !job.outputs?.len
 const parallelLimit = () => loadSettings().parallelJobs;
 let needsSort = false;
 let scheduled = false;
+let queuePaused = false;
+let shuttingDown = false;
+
+// Пауза запрещает только новые старты. Начатые задания должны закрыть ссылки и сохранить результат.
+function setPaused(on) {
+  const next = Boolean(on && (queue.length || running.size));
+  if (next === queuePaused || shuttingDown) return queuePaused;
+  queuePaused = next;
+  send("queue:paused", next);
+  if (next) shutdownAfter = false;
+  else pump();
+  persistNow();
+  return next;
+}
+function resetEmptyQueue() {
+  if (queue.length || running.size || shuttingDown) return;
+  setPaused(false);
+  batch = { done: 0, failed: 0 };
+}
+ipcMain.handle("jobs:setPaused", (_e, on) => setPaused(on));
 
 /**
  * Запускает видео из очереди, пока есть свободные места. Место занято от облегчённой копии до получения
@@ -131,13 +151,13 @@ let scheduled = false;
  * «Копия и сборка».
  */
 function pump() {
-  if (holdQueue || scheduled || !queue.length) return;
+  if (holdQueue || queuePaused || shuttingDown || scheduled || !queue.length) return;
   scheduled = true;
   setImmediate(drainQueue);
 }
 function drainQueue() {
   scheduled = false;
-  if (holdQueue) return;
+  if (holdQueue || queuePaused || shuttingDown) return;
   if (needsSort) sortQueue();
   needsSort = false;
   const limit = parallelLimit();
@@ -250,9 +270,9 @@ async function runOne(job) {
     slots.delete(job.id);
     pump();
     // очередь закончилась — одно общее уведомление, если видео было больше одного
-    if (!running.size && !queue.length) {
+    if (!shuttingDown && !running.size && !queue.length) {
       const { done, failed } = batch;
-      batch = { done: 0, failed: 0 };
+      resetEmptyQueue();
       if (done + failed > 1) {
         notify("Очередь переведена", `Готово: ${done}${failed ? ` · с ошибкой: ${failed}` : ""}`);
       }
@@ -298,8 +318,8 @@ async function shutdownComputer() {
 let quittingAfterShutdown = false;
 
 ipcMain.handle("app:setShutdownAfter", (_e, on) => {
-  shutdownAfter = Boolean(on);
-  log.info("выключение", on ? "выключить компьютер после очереди — включено" : "выключить компьютер после очереди — выключено");
+  shutdownAfter = !queuePaused && Boolean(on);
+  log.info("выключение", shutdownAfter ? "выключить компьютер после очереди — включено" : "выключить компьютер после очереди — выключено");
 });
 ipcMain.handle("app:cancelShutdown", () => {
   if (!shutdownTimer) return;
@@ -346,7 +366,7 @@ function persistNow() {
   persistChain = persistChain.then(async () => {
     if (!loadSettings().keepQueue) return;
     const list = order.map((id) => jobs.get(id)).filter(Boolean);
-    await saveQueue(list.map((j) => serializeJob(j, profilePath(j.id))), [...order]);
+    await saveQueue(list.map((j) => serializeJob(j, profilePath(j.id))), [...order], queuePaused);
   }).catch((e) => log.warn("очередь", "список видео не сохранён", e));
   return persistChain;
 }
@@ -381,6 +401,7 @@ function restoreJobs(saved) {
   order = [...new Set([...saved.order.filter((id) => jobs.has(id)), ...jobs.keys()])];
   for (const id of order) if (jobs.get(id).state === "queued") queue.push(jobs.get(id));
   holdQueue = queue.length > 0;
+  queuePaused = holdQueue && saved.paused === true;
   // окно не спросило список (сбой интерфейса) — не держим очередь вечно
   if (holdQueue) setTimeout(() => { holdQueue = false; pump(); }, 15_000);
   log.info("очередь", `восстановлено видео: ${jobs.size}${queue.length ? `, продолжаются: ${queue.length}` : ""}`);
@@ -715,6 +736,7 @@ async function removeDiskCopy(job, { permanently = null } = {}) {
  * видео продолжатся при следующем запуске), копии на Диске и кэш переводов оставляет.
  */
 async function shutdown() {
+  shuttingDown = true;
   shutdownAfter = false;
   clearTimeout(shutdownTimer);
   shutdownTimer = null;
@@ -836,7 +858,7 @@ const REPO_URL = (() => {
     return "";
   }
 })();
-ipcMain.handle("app:info", () => ({ steps: STEPS, maxTranslations: MAX_TRANSLATIONS, version: app.getVersion(), languages: SOURCE_LANGS,
+ipcMain.handle("app:info", () => ({ queuePaused, steps: STEPS, maxTranslations: MAX_TRANSLATIONS, version: app.getVersion(), languages: SOURCE_LANGS,
   videoExt: VIDEO_EXT, repoUrl: REPO_URL, portable: isPortable() }));
 ipcMain.handle("app:openRepo", () => { if (REPO_URL) shell.openExternal(REPO_URL); });
 ipcMain.handle("settings:get", () => loadSettings());
@@ -891,6 +913,7 @@ function cancelJob(job, why) {
 ipcMain.handle("jobs:cancel", (_e, id) => {
   const job = jobs.get(id);
   if (job) cancelJob(job, "отмена по кнопке");
+  resetEmptyQueue();
 });
 // «Отменить все»: сначала очередь (иначе освободившиеся места тут же займут следующие видео), потом идущие
 ipcMain.handle("jobs:cancelAll", () => {
@@ -901,6 +924,7 @@ ipcMain.handle("jobs:cancelAll", () => {
     send("job:update", { id: job.id, state: job.state, reset: job.state === "idle" });
   }
   for (const job of all.filter((j) => j.state === "running")) cancelJob(job, "отменить все");
+  resetEmptyQueue();
 });
 ipcMain.handle("app:testNotification", () =>
   notify("Local VOT", "Уведомления работают: так придёт сообщение о готовом видео.", { force: true }));
@@ -989,6 +1013,7 @@ ipcMain.handle("jobs:clear", (_e, mode) => {
   let kept = 0;
   for (const job of queue) if (jobs.has(job.id)) queue[kept++] = job;
   queue.length = kept;
+  resetEmptyQueue();
   log.info("очередь", `очищено видео: ${targets.length}`);
   return targets.map((j) => j.id);
 });
@@ -1076,7 +1101,7 @@ function createWindow() {
     },
   });
   if (hiddenTest && process.send) process.on("message", (msg) => {
-    if (msg === "close" && !running.size && !queue.length) win?.close();
+    if (msg === "close" && !running.size && (!queue.length || (queuePaused && loadSettings().keepQueue))) win?.close();
   });
   if (maximized && !hiddenTest) win.maximize();
   win.loadFile(path.join(ROOT, "src", "renderer", "index.html"));
@@ -1095,16 +1120,17 @@ function createWindow() {
     // со «Сохранять список» — всегда через shutdown: он дописывает список (последние изменения ждут секунду)
     if (closing || quittingAfterShutdown || (!running.size && queue.length === 0 && !hasCopies && !loadSettings().keepQueue)) return;
     e.preventDefault();
-    if (running.size || queue.length) {
+    if (running.size || (queue.length && !(queuePaused && loadSettings().keepQueue))) {
       const { response } = await dialog.showMessageBox(win, {
         type: "question",
-        buttons: ["Закрыть", "Продолжить перевод"],
+        buttons: ["Закрыть", "Остаться"],
         defaultId: 1,
         cancelId: 1,
         title: "Local VOT",
-        message: "Идёт перевод. Закрыть приложение?",
+        message: queuePaused ? "Очередь на паузе. Закрыть приложение?" : "Идёт перевод. Закрыть приложение?",
         detail: loadSettings().keepQueue
-          ? "Перевод прервётся и продолжится при следующем запуске программы."
+          ? (queuePaused ? "Начатые переводы прервутся. При следующем запуске очередь останется на паузе."
+            : "Перевод прервётся и продолжится при следующем запуске программы.")
           : "Перевод прервётся, загруженные копии будут удалены с Диска.",
       });
       if (response !== 0) return;

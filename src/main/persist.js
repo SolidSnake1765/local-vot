@@ -60,14 +60,14 @@ export function loadQueue() {
   try {
     const data = JSON.parse(readFileSync(queueFile(), "utf8"));
     if (data?.version !== VERSION || !Array.isArray(data.jobs)) return null;
-    return { jobs: data.jobs.map(deserializeJob), order: Array.isArray(data.order) ? data.order : [] };
+    return { ...(data.paused === true && { paused: true }), jobs: data.jobs.map(deserializeJob), order: Array.isArray(data.order) ? data.order : [] };
   } catch {
     return null;
   }
 }
 
 /** Записать список целиком: во временный файл, потом подменить — при сбое посреди записи старый цел. */
-export async function saveQueue(records, order) {
+export async function saveQueue(records, order, paused = false) {
   const target = queueFile();
   const tmp = `${target}.tmp`;
   // Профиль записывается один раз. Не опрашиваем диск для сотен уже сохранённых карточек.
@@ -86,7 +86,7 @@ export async function saveQueue(records, order) {
     chunks.push(JSON.stringify(rec));
     if (i % 20 === 19) await new Promise((resolve) => setImmediate(resolve));
   }
-  await writeFile(tmp, `{"version":${VERSION},"jobs":[${chunks.join(",")}],"order":${JSON.stringify(order)}}`);
+  await writeFile(tmp, `{"version":${VERSION},"paused":${Boolean(paused)},"jobs":[${chunks.join(",")}],"order":${JSON.stringify(order)}}`);
   await rename(tmp, target);
 }
 

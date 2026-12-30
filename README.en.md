@@ -62,6 +62,8 @@ add a video, press "Start", get the translated video.
   visible while you scroll the list), "Cancel all", "Clear".
   The list can be **kept between launches** — unfinished videos continue by themselves; the app can **shut down
   the PC when the queue is done**.
+- **Pause the queue.** Active videos finish while the rest wait for you to resume.
+  Pausing turns off automatic shutdown. If you keep the queue between launches, it stays paused.
 - **1 to 15 simultaneous translations.** Change the limit without interrupting active jobs.
   Yandex may queue new requests. A separate setting controls local preparation and assembly.
   For slower computers and hard drives, choose one at a time.

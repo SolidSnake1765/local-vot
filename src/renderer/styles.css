@@ -514,7 +514,10 @@ option { background: var(--surface); }
 .qs-chip.wait { color: #b9a6ff; background: rgba(159, 123, 255, .1); }
 .qs-chip.idle { color: var(--warn); background: rgba(255, 196, 102, .09); }
 .qs-chip.err { color: var(--err); background: rgba(255, 122, 138, .1); }
-.queue-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+#pauseStatus { color: var(--accent, #bba2ff); margin: 4px 0 8px; font-size: 13px; }
+.start-later, .paused .start-now { display: none; }
+.paused .start-later { display: inline; }
+.queue-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .jobs-head .start-all, .jobs-head .queue-actions .start-all { margin-left: 0; }
 .queue-progress { display: flex; align-items: center; gap: 10px; margin: 2px 0 14px; }
 .qp-track {

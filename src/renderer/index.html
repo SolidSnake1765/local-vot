@@ -60,6 +60,7 @@
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4M2.5 4h11M4 4l.7 9.1a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9L12 4M6.5 7v4M9.5 7v4"/></svg>
             Очистить
           </button>
+          <button class="btn btn-small btn-quiet" id="pauseQueue" type="button" hidden>Пауза</button>
           <button class="btn btn-small btn-quiet danger" id="cancelAll" type="button" title="Остановить все переводы и очередь" hidden>
             <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>
             Отменить все
@@ -67,6 +68,7 @@
           <button class="btn btn-small start-all" id="startAll" type="button" hidden>▶ Запустить все</button>
         </div>
       </div>
+      <div id="pauseStatus" role="status" hidden></div>
       <div class="queue-progress" id="queueProgress" hidden>
         <div class="qp-track"><i class="qp-seg done"></i><i class="qp-seg run"></i><i class="qp-seg err"></i></div>
         <span class="qp-pct" id="queuePct"></span>
@@ -259,7 +261,7 @@
         </div>
         <!-- действия с видео — отдельно от его настроек, справа от названия -->
         <div class="job-run">
-          <button class="btn btn-small job-start" type="button">▶ Старт</button>
+          <button class="btn btn-small job-start" type="button"><span class="start-now">▶ Старт</span><span class="start-later">В очередь</span></button>
           <button class="btn btn-small btn-ghost job-cancel" type="button">Отменить</button>
           <button class="btn btn-small btn-ghost job-drop" type="button" title="Убрать из списка">Убрать</button>
         </div>

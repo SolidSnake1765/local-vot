@@ -682,6 +682,7 @@ function applyUpdate(card, u) {
 }
 
 /** Шапка очереди: сколько видео и в каком они состоянии, полоса готовности, какие кнопки нужны. */
+let paused = false;
 let lastCount = "";
 function renderCount() {
   const list = [...cards.values()];
@@ -689,7 +690,7 @@ function renderCount() {
   for (const c of list) by[c.state] = (by[c.state] ?? 0) + 1;
   const count = (...states) => states.reduce((n, st) => n + (by[st] ?? 0), 0);
   // ничего не поменялось (идёт только прогресс внутри шагов) — шапку не трогаем
-  const key = JSON.stringify(by);
+  const key = JSON.stringify([by, paused]);
   if (key === lastCount) return;
   lastCount = key;
   const total = list.length;
@@ -727,10 +728,31 @@ function renderCount() {
 
   const idle = count("idle");
   $("startAll").hidden = idle === 0;
-  $("startAll").textContent = idle > 1 ? `▶ Запустить все (${idle})` : "▶ Запустить";
-  $("cancelAll").hidden = count("queued", "running") === 0;
+  $("startAll").textContent = paused ? `В очередь (${idle})` : idle > 1 ? `▶ Запустить все (${idle})` : "▶ Запустить";
+  const pause = $("pauseQueue");
+  pause.hidden = $("cancelAll").hidden = count("queued", "running") === 0;
+  pause.classList.toggle("btn-quiet", !paused);
+  pause.textContent = paused ? "▶ Продолжить" : "Ⅱ Пауза";
+  pause.title = paused ? "Возобновить запуск видео" : "Закончить начатые видео и пока не брать следующие";
+  $("pauseStatus").hidden = !paused;
+  $("pauseStatus").textContent = count("running")
+    ? "Очередь на паузе. Начатые видео завершатся, следующие будут ждать."
+    : "Очередь на паузе. Нажмите «Продолжить», чтобы запустить следующие видео.";
   $("clearList").hidden = !list.some((c) => c.state !== "running");
 }
+function showPause(on) {
+  paused = Boolean(on);
+  document.body.classList.toggle("paused", paused);
+  $("shutdownAfter").disabled = paused;
+  if (paused) $("shutdownAfter").checked = false;
+  updateCount();
+}
+api.on("queue:paused", showPause);
+$("pauseQueue").onclick = async () => {
+  $("pauseQueue").disabled = true;
+  try { await api.setPaused(!paused); }
+  finally { $("pauseQueue").disabled = false; }
+};
 $("startAll").onclick = () => api.startAll();
 $("clearList").onclick = async () => {
   const info = await api.clearInfo();
@@ -944,6 +966,7 @@ new IntersectionObserver(([e]) => $("queueBar").classList.toggle("stuck", !e.isI
 
 // ---------- старт ----------
 const info = await api.info();
+showPause(info.queuePaused);
 STEPS = info.steps;
 LANGS = info.languages;
 $("appVersion").textContent = `v${info.version}${info.portable ? " · портативная" : ""}`;

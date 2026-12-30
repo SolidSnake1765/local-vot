@@ -278,6 +278,48 @@ test("200 карточек, 90 смен лимита, язык и оформле
   } finally { app.kill(); }
 });
 
+test("Пауза держит очередь при смене лимита, добавлении и перезапуске, отмена её снимает", { skip, timeout: 90000 }, async () => {
+  const dir = path.join(base, "pause");
+  const profile = path.join(dir, "profile");
+  mkdirSync(profile, { recursive: true });
+  const job = { id: id(1), file: video, name: "clip.mp4", state: "queued", outputs: [] };
+  const saved = path.join(profile, "queue.json");
+  writeFileSync(saved, JSON.stringify({ version: 1, paused: true, jobs: [job], order: [job.id] }));
+  writeFileSync(path.join(profile, "settings.json"), JSON.stringify({ keepQueue: true, autoStart: true }));
+  const second = path.join(dir, "second.mp4");
+  copyFileSync(video, second);
+  let app = await launch(dir, 9357);
+  try {
+    assert.ok(await app.waitFor('document.querySelector(".job") && document.body.classList.contains("paused")'));
+    await app.evaluate(`window.api.addJobs([${JSON.stringify(second)}])`);
+    await app.evaluate('window.api.setSettings({ parallelJobs: 15, diskJobs: 2 })');
+    assert.deepEqual(await app.evaluate("window.api.listJobs().then(list => list.map(j => j.state))"), ["queued", "queued"]);
+    assert.ok(await app.close());
+  } finally { app.kill(); }
+  assert.equal(JSON.parse(readFileSync(saved, "utf8")).paused, true);
+  app = await launch(dir, 9357);
+  try {
+    assert.ok(await app.waitFor('document.querySelectorAll(".job").length === 2 && !document.getElementById("pauseStatus").hidden'));
+    await app.evaluate("window.api.cancelAll()");
+    assert.ok(await app.waitFor('!document.body.classList.contains("paused")'));
+    // Больше одного прохода планировщика, даже если локальная проверка входа завершилась мгновенно.
+    for (let n = 0; n < 20; n++) copyFileSync(video, path.join(dir, `extra-${n}.mp4`));
+    await app.evaluate("window.api.setSettings({ autoStart: false, parallelJobs: 1 })");
+    await app.evaluate(`window.api.addJobs([${JSON.stringify(dir)}])`);
+    assert.equal(await app.evaluate(`(async () => {
+      document.getElementById("shutdownAfter").click();
+      const start = window.api.startAll();
+      const pause = window.api.setPaused(true);
+      await start;
+      return pause;
+    })()`), true);
+    assert.ok(await app.waitFor('document.getElementById("shutdownAfter").disabled && !document.getElementById("shutdownAfter").checked'));
+    await app.evaluate('document.getElementById("pauseQueue").click()');
+    assert.ok(await app.waitFor('window.api.listJobs().then(list => list.every(j => j.state === "error"))'));
+    assert.ok(await app.close());
+  } finally { app.kill(); }
+});
+
 test.after(async () => {
   await sleep(500);
   rmSync(base, { recursive: true, force: true, maxRetries: 5 });
