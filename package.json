@@ -15,8 +15,8 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@vot.js/core": "^3.1.6",
-    "@vot.js/node": "^3.1.6"
+    "@vot.js/core": "^3.3.1",
+    "@vot.js/node": "^3.3.1"
   },
   "devDependencies": {
     "electron": "^44.4.5",
