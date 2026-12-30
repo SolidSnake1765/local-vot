@@ -141,13 +141,17 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
       ({ result, lively, lang } = await translateOnce(job, work, st, token, step, emit, signal));
       step("save", { state: "active", detail: "Анализируем звук перевода" });
       job.translation = await keepTranslation(job, result, lively, lang, signal);
+      // После получения перевода при перезапуске достаточно закончить сохранение.
+      job.mode = "remux";
       result = job.translation;
     }
 
+    signal?.throwIfAborted();
     // перевод получен — место в «Одновременно переводить» отдаём следующему видео: пусть уже готовит
     // копию и летит в Яндекс, пока это собирается (сборка в это число не входит)
     freeSlot();
     releaseDisk = await waitDiskTurn(step, "save", signal, null, listPosition);
+    signal?.throwIfAborted();
     step("save", { state: "active", detail: "Проверяем место на диске" });
     // настройки сохранения и звука — на момент сохранения, а не старта: пока видео грузилось
     // и переводилось, их могли поменять
@@ -172,6 +176,7 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
     const notes = []; // в каком формате сохранили и почему — в подпись шага
     // звук оригинала (кодек, битрейт, каналы): дорожку с переводом кодируем не хуже него
     const src = options.saveVideo || options.saveAudio ? await probe(file, signal) : {};
+    signal?.throwIfAborted();
     const mixOpts = { ...options, origLoudness: job.origLoudness ?? null, origProfile: job.origProfile ?? null,
       voiceAnalysis: result.analysis, origInfo: src.audio, origOffset: job.origOffset ?? 0 };
     const saveMix = (out, label) => retryMedia(step, "save", signal, (single) =>

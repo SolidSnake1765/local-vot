@@ -113,6 +113,7 @@ test("список видео между запусками: восстанов�
     assert.deepEqual(cards.map((c) => c.id), [id(3), id(1), id(4), id(2)], "порядок");
     const [idle, done, resumed, failed] = cards;
     assert.equal(idle.state, "idle");
+    assert.equal(await app.evaluate('getComputedStyle(document.getElementById("parallelJobs")).appearance'), "base-select");
     assert.equal(done.state, "done");
     assert.deepEqual([done.outputs, done.preview], [1, true], "готовое — с файлом и прослушиванием");
     assert.match(done.steps.join(" | "), /done:Громкость оригинала -19\.3 LUFS/);
@@ -217,6 +218,29 @@ test("облако: Google Диск без входов — кнопка в ша
     app.kill();
   }
   assert.equal(JSON.parse(readFileSync(path.join(dir, "profile", "settings.json"), "utf8")).storage, "yandex", "выбор сохранился");
+});
+
+test("Ошибка сохранения — основной вариант повтора использует кэш без входа в облако", { skip, timeout: 60000 }, async () => {
+  const dir = path.join(base, "retry-save");
+  const profile = path.join(dir, "profile");
+  const cache = path.join(dir, "temp", "cache", id(8));
+  mkdirSync(profile, { recursive: true });
+  mkdirSync(cache, { recursive: true });
+  const audio = path.join(cache, "voice.ru.mp3");
+  writeFileSync(audio, "test audio");
+  const job = { id: id(8), file: video, name: "clip.mp4", state: "error", error: "ffmpeg", outputs: [],
+    steps: { save: { state: "error", detail: "ffmpeg" } },
+    translation: { audio, lang: "ja", lively: true, analysis: { loudness: -18, segments: [] } } };
+  writeFileSync(path.join(profile, "queue.json"), JSON.stringify({ version: 1, jobs: [job], order: [job.id] }));
+  writeFileSync(path.join(profile, "settings.json"), JSON.stringify({ keepQueue: true, saveVideo: false, saveVoice: true, outputDir: dir }));
+  const app = await launch(dir, 9356);
+  try {
+    assert.ok(await app.waitFor('document.querySelector(".job-remux")?.textContent === "Повторить сохранение"'));
+    await app.evaluate('document.querySelector(".job-remux").click()');
+    assert.ok(await app.waitFor('document.querySelector(".job")?.dataset.state === "done"'));
+    assert.equal(readFileSync(path.join(dir, "clip [RU живые, голос].mp3"), "utf8"), "test audio");
+    assert.ok(await app.close());
+  } finally { app.kill(); }
 });
 
 test("200 карточек, 90 смен лимита, язык и оформление во время запуска очереди", { skip, timeout: 90000 }, async () => {

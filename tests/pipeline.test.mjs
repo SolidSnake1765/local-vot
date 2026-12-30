@@ -230,6 +230,14 @@ test("Сбой AAC при подготовке и сохранении — по 
   }
 });
 
+test("После получения дорожки перезапуск продолжает сохранение без повторного перевода", async () => {
+  const first = await run({});
+  assert.equal(first.job.mode, "remux");
+  const next = await run({ translation: first.job.translation }, { mode: first.job.mode });
+  assert.equal(next.ok, true, next.error);
+  assert.deepEqual([calls.light, calls.upload, calls.translate.length], [1, 1, 1]);
+});
+
 test("Два одноимённых видео параллельно получают разные пути", async () => {
   settings.saveAudio = true;
   world.saveSec = 0.1;

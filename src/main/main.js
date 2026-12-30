@@ -182,7 +182,8 @@ async function runOne(job) {
       if (job.diskPath && cloudOf(job.diskPath) !== cloud) await removeDiskCopy(job);
     }
     const voice = livelyCloud();
-    const token = voice === cloud && storeToken ? storeToken : await voice.auth.getToken().catch(() => null);
+    const token = job.mode === "remux" ? null
+      : voice === cloud && storeToken ? storeToken : await voice.auth.getToken().catch(() => null);
     // настройки читаются в момент сохранения: общие + что сохранять и звук этого видео (если их меняли в карточке)
     let soundUsed = null;
     const getOptions = () => {
@@ -946,7 +947,9 @@ ipcMain.handle("jobs:retranslate", (_e, id) => {
 ipcMain.handle("jobs:remux", (_e, id) => {
   const job = jobs.get(id);
   if (!job?.translation || !["done", "error", "cancelled"].includes(job.state)) return;
-  enqueue(job, "remux", true);
+  // Если не удалось сохранить перевод с другими голосами, прежний результат остаётся у пользователя.
+  const retrySave = job.state === "error" && job.steps?.save?.state === "error";
+  enqueue(job, "remux", retrySave ? job.replace !== false : true);
 });
 /** Убрать видео из списка: вместе с сохранённым переводом и копией на Диске (файлы на компьютере остаются). */
 function dropJob(job, bulk = false) {

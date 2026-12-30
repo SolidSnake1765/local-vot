@@ -531,9 +531,19 @@ function refreshActions(card) {
   const finished = ["done", "error", "cancelled"].includes(card.state);
   card.node.querySelector(".job-actions").hidden = !finished;
   if (!finished) return;
+  const localRetry = card.hasTranslation && card.state === "error" && card.steps.save.classList.contains("error");
   card.node.querySelector(".job-remux-row").hidden = !card.hasTranslation;
+  const remux = card.node.querySelector(".job-remux");
+  remux.classList.toggle("btn-ghost", !localRetry);
+  remux.textContent = localRetry ? "Повторить сохранение" : "Пересобрать видео";
   const btn = card.node.querySelector(".job-retranslate");
   const hint = card.node.querySelector(".job-hint");
+  btn.classList.toggle("btn-ghost", localRetry);
+  if (localRetry) {
+    btn.textContent = "Перевести заново";
+    hint.textContent = "Новый запрос к Яндексу. Если нужен только файл, нажмите «Повторить сохранение».";
+    return;
+  }
   const done = card.state === "done" && card.voiceUsed !== null;
   const voiceChanged = done && card.lively !== card.voiceUsed;
   const langChanged = done && card.langUsed !== null && card.lang !== card.langUsed;
