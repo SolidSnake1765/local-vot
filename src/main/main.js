@@ -4,17 +4,17 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cloudById, cloudOf, CLOUDS, livelyCloud, publicClouds } from "./clouds.js";
-import { getCredentials, getGoogleCredentials, loadSettings, loadWindowState, saveSettings, saveWindowState } from "./config.js";
+import { flushSettings, getCredentials, getGoogleCredentials, loadSettings, loadWindowState, saveSettings, saveWindowState } from "./config.js";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { readdir, rename, rm, stat } from "node:fs/promises";
 import { describeMix, origAudio, origAudioPath, profilePath, reserveDiskTurn, runJob, STEPS, translationCacheDir, wakeDiskTurn } from "./pipeline.js";
 import { loadQueue, removeQueueFile, saveQueue, serializeJob } from "./persist.js";
 import { grabFrame, probe, renderPreview, setTempDir } from "./media.js";
-import { limiter } from "./limit.js";
+import { limiter, MAX_TRANSLATIONS } from "./limit.js";
 import { stopThumbHelper, windowsThumb } from "./thumbs.js";
 import { isPortable, setupDataPaths, workRoot } from "./paths.js";
-import { LIVELY_LANG, SOURCE_LANGS } from "./languages.js";
-import { hide, hideVideo, initLog, log, logDir } from "./log.js";
+import { SOURCE_LANGS } from "./languages.js";
+import { flushLog, hide, hideVideo, initLog, log, logDir } from "./log.js";
 import os from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -24,6 +24,8 @@ setupDataPaths();
 // Одна копия программы: вторая при запуске чистит временную папку и копии на Диске — у первой пропали бы
 // идущие переводы (двойной щелчок по ярлыку — частое дело). Вторая просто показывает окно первой.
 // Замок — по папке данных: установленная, портативная и разработка друг другу не мешают.
+const hiddenTest = !app.isPackaged && process.env.LOCAL_VOT_TEST_HIDDEN === "1"
+  && Boolean(process.env.LOCAL_VOT_DATA_DIR) && process.env.LOCAL_VOT_DRY_SHUTDOWN === "1";
 const primary = app.requestSingleInstanceLock();
 if (!primary) app.exit(0);
 setTempDir(workRoot());
@@ -90,7 +92,7 @@ function progressSender(id) {
   const push = (patch) => {
     if (pending && pending.step !== patch.step) flush();
     pending = { ...(pending ?? { id }), ...patch };
-    if (patch.state !== undefined) flush();
+    if (patch.state !== undefined || patch.immediate) flush();
     else timer ??= setTimeout(flush, PROGRESS_MS);
   };
   return { push, flush };
@@ -104,9 +106,9 @@ function enqueue(job, mode = "translate", replace = false) {
   job.steps = {};
   job.error = "";
   queue.push(job);
-  sortQueue();
+  needsSort = true;
   send("job:update", { id: job.id, state: "queued", reset: true });
-  queueMicrotask(pump);
+  pump();
 }
 
 /** Очередь — в порядке карточек в списке. */
@@ -119,7 +121,9 @@ function sortQueue() {
 const neverRan = (job) => !job.translation && !job.diskPath && !job.outputs?.length;
 
 /** Сколько видео переводить одновременно (настройка «Одновременно переводить»). */
-const parallelLimit = () => Math.min(8, Math.max(1, Number(loadSettings().parallelJobs) || 1));
+const parallelLimit = () => loadSettings().parallelJobs;
+let needsSort = false;
+let scheduled = false;
 
 /**
  * Запускает видео из очереди, пока есть свободные места. Место занято от облегчённой копии до получения
@@ -127,8 +131,21 @@ const parallelLimit = () => Math.min(8, Math.max(1, Number(loadSettings().parall
  * «Копия и сборка».
  */
 function pump() {
+  if (holdQueue || scheduled || !queue.length) return;
+  scheduled = true;
+  setImmediate(drainQueue);
+}
+function drainQueue() {
+  scheduled = false;
   if (holdQueue) return;
-  while (slots.size < parallelLimit() && queue.length) {
+  if (needsSort) sortQueue();
+  needsSort = false;
+  const limit = parallelLimit();
+  // Не накапливать сотни ожидающих сборок и их временных файлов.
+  const ceiling = limit + Math.max(2, Number(loadSettings().diskJobs) || 1);
+  let started = 0;
+  while (slots.size < limit && running.size < ceiling && queue.length) {
+    if (++started > 3) return pump();
     const job = queue.shift();
     slots.add(job.id);
     running.set(job.id, runOne(job));
@@ -141,7 +158,8 @@ async function runOne(job) {
   // место в списке — приоритет у диска: из ожидающих первым идёт видео выше по списку (учитывает и
   // перетаскивание, пока ждёт); видео уже убрали из списка — в самый конец
   const listPosition = () => { const i = order.indexOf(job.id); return i < 0 ? Infinity : i; };
-  const lightTurn = job.mode === "remux" || job.diskPath ? null : reserveDiskTurn(job.controller.signal, listPosition);
+  const lightTurn = job.mode === "remux" || (job.diskPath && cloudOf(job.diskPath) === currentCloud())
+    ? null : reserveDiskTurn(job.controller.signal, listPosition);
   lightTurn?.catch(() => {}); // отмена в ожидании — не ошибка
   job.state = "running";
   send("job:update", { id: job.id, state: "running" });
@@ -186,7 +204,7 @@ async function runOne(job) {
       listPosition, freeSlot }, (patch) => {
       if (patch.state) log[patch.state === "error" ? "warn" : "info"](scope, `${patch.step}: ${patch.state}${patch.detail ? ` — ${patch.detail}` : ""}`);
       // последнее состояние и подпись каждого шага — чтобы восстановленная карточка выглядела так же
-      if (patch.step) {
+      if (patch.step && (patch.state || patch.detail !== undefined || patch.title)) {
         const prev = job.steps?.[patch.step] ?? {};
         job.steps = { ...job.steps, [patch.step]: { state: patch.state ?? prev.state ?? null, detail: patch.detail ?? prev.detail ?? "",
           ...((patch.title ?? prev.title) ? { title: patch.title ?? prev.title } : {}) } };
@@ -257,7 +275,7 @@ function startShutdownCountdown() {
   clearTimeout(shutdownTimer);
   log.info("выключение", `очередь закончилась — компьютер выключится через ${SHUTDOWN_SECONDS} с, если не отменить`);
   send("app:shutdown", { seconds: SHUTDOWN_SECONDS, keepQueue: Boolean(loadSettings().keepQueue) });
-  win?.flashFrame(true);
+  if (!hiddenTest) win?.flashFrame(true);
   shutdownTimer = setTimeout(shutdownComputer, SHUTDOWN_SECONDS * 1000);
 }
 
@@ -317,8 +335,7 @@ let persistChain = Promise.resolve();
 let holdQueue = false;
 
 function schedulePersist() {
-  if (!loadSettings().keepQueue) return;
-  clearTimeout(persistTimer);
+  if (persistTimer || !loadSettings().keepQueue) return;
   persistTimer = setTimeout(() => persistNow(), 3000);
 }
 
@@ -326,8 +343,9 @@ function persistNow() {
   clearTimeout(persistTimer);
   persistTimer = null;
   persistChain = persistChain.then(async () => {
+    if (!loadSettings().keepQueue) return;
     const list = order.map((id) => jobs.get(id)).filter(Boolean);
-    await saveQueue(list.map((j) => serializeJob(j, profilePath(j.id))), order);
+    await saveQueue(list.map((j) => serializeJob(j, profilePath(j.id))), [...order]);
   }).catch((e) => log.warn("очередь", "список видео не сохранён", e));
   return persistChain;
 }
@@ -414,7 +432,7 @@ async function writeAumid() {
  * настройках (force — кнопка «Проверить»). Плюс мигание значка на панели задач, пока окно не откроют.
  */
 async function notify(title, body, { force = false } = {}) {
-  if (!win) return false;
+  if (hiddenTest || !win) return false;
   if (!force && !loadSettings().notifications) return false;
   if (!force && win.isFocused()) {
     log.info("уведомления", "не показано: окно на переднем плане");
@@ -518,7 +536,7 @@ async function replaceOutputs(old, fresh) {
 async function addJobs(paths) {
   const settings = loadSettings();
   const { livelyVoice: lively, sourceLang } = settings;
-  const lang = lively ? LIVELY_LANG : sourceLang;
+  const lang = SOURCE_LANGS.some((l) => l.code === sourceLang) ? sourceLang : "auto";
   const skipped = { inList: 0, translated: 0, outputs: 0 };
   let foldersEmpty = 0;
   const rejected = []; // отдельные файлы, которые не видео (в папках прочие файлы просто не берём)
@@ -545,7 +563,10 @@ async function addJobs(paths) {
     }
   }
   // размеры — только для журнала; все сразу, а не по одному
-  const sizes = new Map(await Promise.all(files.map(async (f) => [f, (await stat(f).catch(() => null))?.size ?? 0])));
+  const sizes = new Map();
+  for (let i = 0; i < files.length; i += 32) {
+    await Promise.all(files.slice(i, i + 32).map(async (f) => sizes.set(f, (await stat(f).catch(() => null))?.size ?? 0)));
+  }
   // что уже в списке — после всех ожиданий: пока читались папки, могли добавить что-то ещё (вторую папку);
   // дальше до конца функции ожиданий нет, так что одно видео дважды не попадёт
   const inList = new Set([...jobs.values()].map((j) => path.resolve(j.file).toLowerCase()));
@@ -569,7 +590,7 @@ async function addJobs(paths) {
     if (settings.autoStart) queue.push(job);
     added.push(publicJob(job));
   }
-  queueMicrotask(pump);
+  pump();
   schedulePersist();
   const note = [];
   if (skipped.translated) note.push(`уже переведены: ${skipped.translated}`);
@@ -693,6 +714,9 @@ async function removeDiskCopy(job, { permanently = null } = {}) {
  * видео продолжатся при следующем запуске), копии на Диске и кэш переводов оставляет.
  */
 async function shutdown() {
+  shutdownAfter = false;
+  clearTimeout(shutdownTimer);
+  shutdownTimer = null;
   const keep = Boolean(loadSettings().keepQueue);
   log.info("выход", `закрытие программы; видео в списке: ${jobs.size}${running.size ? `, идёт перевод: ${running.size} — прерываем` : ""}`
     + (keep ? "; список сохраняется" : ""));
@@ -712,6 +736,7 @@ async function shutdown() {
     cleanWorkRoot([...jobs.keys()]);
     return;
   }
+  await persistChain;
   removeQueueFile();
   await Promise.race([
     Promise.all([...jobs.values()].map(removeDiskCopy)),
@@ -723,13 +748,14 @@ async function shutdown() {
 /** Копии, оставшиеся с прошлого раза (приложение упало или его закрыли снятием задачи); only — одно облако. */
 async function purgeLeftovers(only = null) {
   const { deletePermanently } = loadSettings();
-  const inUse = new Set([...jobs.values()].map((j) => j.diskPath).filter(Boolean));
   for (const cloud of CLOUDS) {
     if (only && cloud !== only) continue;
     const token = await cloud.auth.getToken().catch(() => null);
     if (!token) continue;
     let removed = 0;
-    for (const p of await cloud.api.listAppFolder(token)) {
+    const leftovers = await cloud.api.listAppFolder(token);
+    const inUse = new Set([...jobs.values()].map((j) => j.diskPath).filter(Boolean));
+    for (const p of leftovers) {
       if (inUse.has(p)) continue;
       await cloud.api.remove(token, p, { permanently: deletePermanently })
         .then(() => { removed++; })
@@ -809,7 +835,7 @@ const REPO_URL = (() => {
     return "";
   }
 })();
-ipcMain.handle("app:info", () => ({ steps: STEPS, version: app.getVersion(), languages: SOURCE_LANGS, livelyLang: LIVELY_LANG,
+ipcMain.handle("app:info", () => ({ steps: STEPS, maxTranslations: MAX_TRANSLATIONS, version: app.getVersion(), languages: SOURCE_LANGS,
   videoExt: VIDEO_EXT, repoUrl: REPO_URL, portable: isPortable() }));
 ipcMain.handle("app:openRepo", () => { if (REPO_URL) shell.openExternal(REPO_URL); });
 ipcMain.handle("settings:get", () => loadSettings());
@@ -817,10 +843,14 @@ ipcMain.handle("settings:set", (_e, patch) => {
   if (patch?.outputDir) hide(patch.outputDir, "<папка сохранения>");
   const next = saveSettings(patch);
   if (patch && "parallelJobs" in patch) pump();
-  if (patch && "diskJobs" in patch) wakeDiskTurn();
+  if (patch && "diskJobs" in patch) { wakeDiskTurn(); pump(); }
   if (patch && "keepQueue" in patch) {
     if (patch.keepQueue) persistNow();
-    else removeQueueFile();
+    else {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+      persistChain = persistChain.then(removeQueueFile);
+    }
   }
   return next;
 });
@@ -864,7 +894,11 @@ ipcMain.handle("jobs:cancel", (_e, id) => {
 // «Отменить все»: сначала очередь (иначе освободившиеся места тут же займут следующие видео), потом идущие
 ipcMain.handle("jobs:cancelAll", () => {
   const all = [...jobs.values()];
-  for (const job of all.filter((j) => j.state === "queued")) cancelJob(job, "отменить все");
+  for (const job of queue.splice(0)) {
+    job.controller.abort();
+    job.state = neverRan(job) ? "idle" : "cancelled";
+    send("job:update", { id: job.id, state: job.state, reset: job.state === "idle" });
+  }
   for (const job of all.filter((j) => j.state === "running")) cancelJob(job, "отменить все");
 });
 ipcMain.handle("app:testNotification", () =>
@@ -915,12 +949,15 @@ ipcMain.handle("jobs:remux", (_e, id) => {
   enqueue(job, "remux", true);
 });
 /** Убрать видео из списка: вместе с сохранённым переводом и копией на Диске (файлы на компьютере остаются). */
-function dropJob(job) {
+function dropJob(job, bulk = false) {
+  previewControllers.get(job.id)?.abort();
   thumbs.delete(job.id);
-  const i = queue.indexOf(job);
-  if (i >= 0) queue.splice(i, 1);
   jobs.delete(job.id);
-  order = order.filter((x) => x !== job.id);
+  if (!bulk) {
+    const i = queue.indexOf(job);
+    if (i >= 0) queue.splice(i, 1);
+    order = order.filter((x) => x !== job.id);
+  }
   removeTranslationCache(job);
   removeDiskCopy(job);
   schedulePersist();
@@ -943,8 +980,12 @@ ipcMain.handle("jobs:clear", (_e, mode) => {
   const targets = mode === "done" ? removable.filter((j) => j.state === "done") : removable;
   for (const job of targets) {
     job.controller.abort(); // видео в очереди — больше не запустится
-    dropJob(job);
+    dropJob(job, true);
   }
+  order = order.filter((id) => jobs.has(id));
+  let kept = 0;
+  for (const job of queue) if (jobs.has(job.id)) queue[kept++] = job;
+  queue.length = kept;
   log.info("очередь", `очищено видео: ${targets.length}`);
   return targets.map((j) => j.id);
 });
@@ -1017,6 +1058,7 @@ function createWindow() {
   const { bounds, maximized } = initialBounds();
   win = new BrowserWindow({
     ...bounds,
+    show: !hiddenTest,
     minWidth: 780,
     minHeight: 560,
     title: "Local VOT",
@@ -1030,7 +1072,10 @@ function createWindow() {
       nodeIntegration: false,
     },
   });
-  if (maximized) win.maximize();
+  if (hiddenTest && process.send) process.on("message", (msg) => {
+    if (msg === "close" && !running.size && !queue.length) win?.close();
+  });
+  if (maximized && !hiddenTest) win.maximize();
   win.loadFile(path.join(ROOT, "src", "renderer", "index.html"));
   // размер запоминаем до всех вопросов при закрытии; у развёрнутого окна — его обычный размер
   win.on("close", () => {
@@ -1072,7 +1117,7 @@ function createWindow() {
 
 if (process.platform === "win32") app.setAppUserModelId(AUMID);
 app.on("second-instance", () => {
-  if (!win) return;
+  if (!win || hiddenTest) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
@@ -1088,4 +1133,6 @@ if (primary) app.whenReady().then(() => {
   createWindow();
   purgeLeftovers(); // копии восстановленных видео не трогает: они в jobs
 });
+app.on("before-quit", flushSettings);
+app.on("will-quit", flushLog);
 app.on("window-all-closed", () => app.quit());

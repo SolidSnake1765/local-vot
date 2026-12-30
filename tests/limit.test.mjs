@@ -1,7 +1,7 @@
 // Очередь к диску (workPool) и простой ограничитель (limiter).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { limiter, workPool } from "../src/main/limit.js";
+import { limiter, translationLimit, workPool } from "../src/main/limit.js";
 
 /** Как в pipeline.js: при n ≥ 2 — до n копий и до n сборок независимо, при 1 — всё по одному, копия раньше. */
 const diskPool = (getN) => workPool((kind, busy) => {
@@ -72,4 +72,8 @@ test("limiter: не больше n сразу, по приоритету", async
   (await p2)();
   (await p1)();
   assert.deepEqual(order, ["p1", "p2"]);
+});
+
+test("Лимит перевода 1–15 независим от диска", () => {
+  assert.deepEqual([0, NaN, 1, 7, 8, 14.8, "15", 99].map(translationLimit), [1, 1, 1, 7, 8, 14, 15, 15]);
 });

@@ -33,15 +33,20 @@ if (!skip) {
 /** Запустить программу с подготовленной папкой данных; вернуть { evaluate, close, exited, log }. */
 async function launch(dir, port, env = {}) {
   const app = spawn(ELECTRON, [".", `--remote-debugging-port=${port}`],
-    { cwd: ROOT, env: { ...process.env, LOCAL_VOT_DATA_DIR: dir, ...env }, stdio: "ignore" });
+    { cwd: ROOT, env: { ...process.env, ...env, LOCAL_VOT_DATA_DIR: dir, LOCAL_VOT_TEST_HIDDEN: "1", LOCAL_VOT_DRY_SHUTDOWN: "1" }, windowsHide: true, stdio: ["ignore", "ignore", "pipe", "ipc"] });
+  let diagnostics = "";
+  app.stderr.on("data", (chunk) => { diagnostics = (diagnostics + chunk).slice(-600); });
   const state = { exited: false };
   app.on("exit", () => { state.exited = true; });
   let page;
-  for (let i = 0; i < 60 && !page; i++) {
+  for (let i = 0; i < 60 && !page && !state.exited; i++) {
     await sleep(500);
     try { page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((p) => p.type === "page"); } catch { /* ещё не готово */ }
   }
-  assert.ok(page, "окно программы не появилось");
+  if (!page) {
+    app.kill();
+    assert.fail(`Скрытое окно не ответило (${app.exitCode}): ${diagnostics}`);
+  }
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((r) => ws.addEventListener("open", r, { once: true }));
   let seq = 0;
@@ -62,8 +67,8 @@ async function launch(dir, port, env = {}) {
   };
   return {
     evaluate, state, waitExit, waitFor,
-    // как крестик окна: Windows шлёт окну «закрыть»
-    close: async () => { ws.close(); spawn("taskkill", ["/PID", String(app.pid)], { stdio: "ignore" }); return waitExit(30_000); },
+    // Закрываем только своё скрытое окно, без обращения к процессам Windows.
+    close: async () => { app.send("close"); return waitExit(30_000); },
     kill: () => { try { ws.close(); } catch { /* уже закрыт */ } app.kill(); },
     log: () => readdirSync(path.join(dir, "profile", "logs")).map((f) => readFileSync(path.join(dir, "profile", "logs", f), "utf8")).join(""),
   };
@@ -117,10 +122,12 @@ test("список видео между запусками: восстанов�
     assert.equal(await uploadTitle(3), "Загрузка в облако");
     assert.equal(resumed.state, "error", "недоделанное продолжилось (без входа — ошибка)");
     assert.match(resumed.error, /Войдите в Яндекс/);
-    assert.equal(failed.error, "Речь в видео не похожа на английский.");
+    assert.equal(failed.error, "", "одна и та же ошибка не повторяется под шагом");
+    assert.match(failed.steps.join(" "), /Речь в видео не похожа на английский/);
     assert.ok(!existsSync(path.join(dir, "temp", "work-old")) && !existsSync(path.join(cache, "deadbeef-orig.mka")), "мусор убран");
     assert.ok(existsSync(path.join(cache, id(1), "voice.ru.mp3")), "кэш готового на месте");
     assert.ok(await app.close(), "программа закрылась");
+    assert.match(app.log(), /список сохраняется/);
   } finally {
     app.kill();
   }
@@ -210,6 +217,38 @@ test("облако: Google Диск без входов — кнопка в ша
     app.kill();
   }
   assert.equal(JSON.parse(readFileSync(path.join(dir, "profile", "settings.json"), "utf8")).storage, "yandex", "выбор сохранился");
+});
+
+test("200 карточек, 90 смен лимита, выбор языка во время запуска очереди", { skip, timeout: 90000 }, async () => {
+  const dir = path.join(base, "large");
+  const profile = path.join(dir, "profile");
+  mkdirSync(profile, { recursive: true });
+  const jobs = Array.from({ length: 200 }, (_, i) => ({
+    id: id(i), file: video, name: `clip-${i}.mp4`, state: "idle", lively: true, lang: "ja", outputs: [],
+  }));
+  writeFileSync(path.join(profile, "queue.json"), JSON.stringify({ version: 1, jobs, order: jobs.map((j) => j.id) }));
+  writeFileSync(path.join(profile, "settings.json"), JSON.stringify({ keepQueue: true, livelyVoice: true, sourceLang: "ja" }));
+  const app = await launch(dir, 9355);
+  try {
+    assert.ok(await app.waitFor('document.querySelectorAll(".job").length === 200'));
+    const state = await app.evaluate(`(async () => {
+      const byId = (id) => document.getElementById(id);
+      const change = (el, v) => { el.value = v; el.dispatchEvent(new Event("change")); };
+      const jobs = byId("parallelJobs");
+      const lang = document.querySelector(".job-lang");
+      change(lang, "ko");
+      await window.api.startAll();
+      for (let i = 0; i < 90; i++) change(jobs, String((i % 15) + 1));
+      const saved = await window.api.getSettings();
+      return [jobs.options.length, saved.parallelJobs, byId("settingsLang").disabled, byId("settingsLang").value,
+        lang.value, document.querySelector(".job-lively").checked];
+    })()`);
+    assert.deepEqual(state, [15, 15, false, "ja", "ko", true]);
+    assert.ok(await app.waitFor('document.querySelectorAll(\'.job[data-state="error"]\').length === 200'));
+    assert.ok(await app.close());
+    assert.equal(JSON.parse(readFileSync(path.join(profile, "settings.json"), "utf8")).parallelJobs, 15);
+    assert.doesNotMatch(app.log(), /ERROR +\[окно\]/);
+  } finally { app.kill(); }
 });
 
 test.after(async () => {

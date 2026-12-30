@@ -1,6 +1,7 @@
 // Ключи приложения Яндекса и пользовательские настройки.
 import { app } from "electron";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { translationLimit } from "./limit.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -46,8 +47,8 @@ export const DEFAULT_SETTINGS = {
   diskJobs: 2,              // облегчённых копий и сборок видео сразу — по столько каждого; 1 — всё по одному видео
   keepQueue: false,         // сохранять список видео между запусками (недоделанные продолжатся), см. persist.js
   notifications: true,      // уведомления Windows, когда видео или вся очередь готовы (только если окно не на переднем плане)
-  livelyVoice: true,        // «живые голоса» Яндекса — похожи на оригинальных говорящих (только с английского)
-  sourceLang: "auto",       // язык видео для новых видео, если живые голоса выключены
+  livelyVoice: true,        // «живые голоса» Яндекса — похожи на оригинальных говорящих
+  sourceLang: "auto",       // язык видео для новых видео
   voiceGain: 1.0,           // громкость перевода
   mixMode: "duck",          // duck — приглушать оригинал под переводом; constant — постоянные уровни
   originalVolume: 30,       // громкость оригинала, % (duck — пока звучит перевод; constant — всегда)
@@ -71,13 +72,24 @@ export function loadSettings() {
       cached = { ...DEFAULT_SETTINGS };
     }
   }
-  return { ...cached };
+  return { ...cached, parallelJobs: translationLimit(cached.parallelJobs) };
 }
+
+let pendingWrite;
+function flushSettings() {
+  if (!pendingWrite) return;
+  clearTimeout(pendingWrite);
+  pendingWrite = null;
+  writeFileSync(settingsFile(), JSON.stringify(cached, null, 1));
+}
+export { flushSettings };
 
 export function saveSettings(patch) {
   const next = { ...loadSettings(), ...patch };
-  writeFileSync(settingsFile(), JSON.stringify(next, null, 1));
+  next.parallelJobs = translationLimit(next.parallelJobs);
   cached = next;
+  clearTimeout(pendingWrite);
+  pendingWrite = setTimeout(flushSettings, 200);
   return { ...next };
 }
 

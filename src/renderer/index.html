@@ -114,7 +114,7 @@
       <label class="check"><input type="checkbox" data-setting="autoStart"> Запускать перевод сразу после добавления</label>
       <p class="note tight">Без галочки видео ждут кнопки «Старт» или «Запустить все» — можно расставить порядок.</p>
       <label class="check"><input type="checkbox" data-setting="livelyVoice"> Живые голоса</label>
-      <p class="note tight">Голоса, похожие на оригинальных говорящих. Работают только с английского.</p>
+      <p class="note tight">Нужен вход в Яндекс. Можно выбрать язык или автоопределение. Если живые голоса недоступны, останется обычная озвучка.</p>
       <label class="select">
         <span>Язык оригинала</span>
         <select data-setting="sourceLang" id="settingsLang"></select>
@@ -128,7 +128,7 @@
         <select data-setting="parallelJobs" data-type="number" id="parallelJobs"></select>
       </label>
       <p class="note tight">Сколько видео сразу отправляются в Яндекс и переводятся. Готовое видео отдаёт место
-        следующему, не дожидаясь своей сборки.</p>
+        следующему, не дожидаясь своей сборки. До 15 видео. При большой нагрузке Яндекс может поставить их в очередь.</p>
       <label class="select">
         <span>Копия и сборка</span>
         <select data-setting="diskJobs" data-type="number" id="diskJobs"></select>

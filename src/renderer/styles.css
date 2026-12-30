@@ -199,6 +199,18 @@ select {
 }
 select:hover:not(:disabled) { border-color: #3a4470; background-color: var(--surface-3); }
 select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Выпадающий список внутри Chromium, без системного всплывающего окна. */
+@supports (appearance: base-select) {
+  #parallelJobs, #parallelJobs::picker(select) { appearance: base-select; }
+  #parallelJobs { background-image: none; padding-right: 10px; }
+  #parallelJobs::picker(select) {
+    max-height: min(340px, 45vh); padding: 4px; background: var(--surface);
+    color: var(--text); border-radius: 10px; border: 1px solid var(--border);
+  }
+  #parallelJobs option { padding: 5px 8px; border-radius: 6px; }
+  #parallelJobs option:hover, #parallelJobs option:focus { background: var(--surface-3); }
+  #parallelJobs option:checked { color: var(--accent); background: var(--surface-2); }
+}
 select:disabled { opacity: .55; cursor: default; }
 option { background: var(--surface); }
 
@@ -606,3 +618,7 @@ option { background: var(--surface); }
 /* язык оригинала в карточке — с подписью, чтобы было ясно, что это язык речи в видео */
 .job-lang-box { display: inline-flex; align-items: center; gap: 7px; }
 .job-lang-label { font-size: 12px; color: var(--muted); white-space: nowrap; }
+
+.bar.unknown > i { animation: waiting 1.6s ease-in-out infinite alternate; }
+@keyframes waiting { to { transform: translateX(212%); } }
+@media (prefers-reduced-motion: reduce) { .bar > i, .bar.unknown > i { animation: none; transition: none; } }

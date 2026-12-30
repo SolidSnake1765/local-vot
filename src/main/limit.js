@@ -1,3 +1,8 @@
+export const MAX_TRANSLATIONS = 15;
+export function translationLimit(value) {
+  return Math.min(MAX_TRANSLATIONS, Math.max(1, Math.trunc(Number(value)) || 1));
+}
+
 // Ограничители одновременной работы: не больше n задач сразу (limiter) или по правилу для работ
 // разных видов (workPool — очередь к диску у облегчённой копии и сборки, см. pipeline.js); остальные ждут.
 //

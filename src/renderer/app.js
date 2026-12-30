@@ -8,7 +8,6 @@ const $ = (id) => document.getElementById(id);
 const STATE_LABEL = { idle: "Ожидает запуска", queued: "В очереди", running: "Идёт перевод", done: "Готово", error: "Ошибка", cancelled: "Отменено" };
 let STEPS = [];
 let LANGS = [];
-let LIVELY_LANG = "en";
 let loggedIn = false; // можно переводить: есть вход в облако, куда загружаются копии (кнопка «Облако»)
 let storage = "yandex"; // выбранное облако (id из clouds.js)
 const langName = (code) => LANGS.find((l) => l.code === code)?.name ?? code;
@@ -271,6 +270,20 @@ dz.addEventListener("drop", (e) => {
 });
 
 // ---------- карточки заданий ----------
+const visibleThumbs = new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting) continue;
+    visibleThumbs.unobserve(target);
+    const thumb = target.querySelector(".job-thumb");
+    api.jobThumb(target.dataset.id).then((url) => {
+      if (!url || !target.isConnected) return;
+      const img = thumb.querySelector("img");
+      img.src = url;
+      img.hidden = false;
+    }).finally(() => thumb.classList.remove("loading"));
+  }
+}, { root: document.querySelector(".work"), rootMargin: "600px" });
+
 function createCard(job) {
   const node = $("jobTpl").content.firstElementChild.cloneNode(true);
   node.querySelector(".job-name").textContent = job.name;
@@ -278,13 +291,7 @@ function createCard(job) {
   // миниатюра, как в проводнике; клик — открыть видео в плеере
   const thumb = node.querySelector(".job-thumb");
   thumb.onclick = () => api.openVideo(job.id);
-  api.jobThumb(job.id).then((url) => {
-    thumb.classList.remove("loading");
-    if (!url) return; // не вышло — остаётся значок-заглушка
-    const img = thumb.querySelector("img");
-    img.src = url;
-    img.hidden = false;
-  });
+  visibleThumbs.observe(node);
   const steps = {};
   const ol = node.querySelector(".steps");
   for (const s of STEPS) {
@@ -299,7 +306,6 @@ function createCard(job) {
   const card = { id: job.id, node, steps, state: job.state, lively: job.lively, lang: job.lang,
     voiceUsed: job.voiceUsed ?? null, langUsed: job.langUsed ?? null };
 
-  // живые голоса — только с английского: тумблер и язык подстраивают друг друга
   const toggle = node.querySelector(".job-lively");
   const langSelect = node.querySelector(".job-lang");
   const note = node.querySelector(".job-note");
@@ -310,27 +316,13 @@ function createCard(job) {
   toggle.onchange = () => {
     card.lively = toggle.checked;
     api.setJobVoice(job.id, card.lively);
-    if (card.lively && card.lang !== LIVELY_LANG) {
-      card.lang = LIVELY_LANG;
-      langSelect.value = LIVELY_LANG;
-      api.setJobLang(job.id, LIVELY_LANG);
-      showNote("Язык переключён на английский — живые голоса работают только с ним.");
-    } else {
-      showNote("");
-    }
+    showNote("");
     refreshActions(card);
   };
   langSelect.onchange = () => {
     card.lang = langSelect.value;
     api.setJobLang(job.id, card.lang);
-    if (card.lively && card.lang !== LIVELY_LANG) {
-      card.lively = false;
-      toggle.checked = false;
-      api.setJobVoice(job.id, false);
-      showNote("Живые голоса выключены — они работают только с английским.");
-    } else {
-      showNote("");
-    }
+    showNote("");
     refreshActions(card);
   };
   node.querySelector(".job-folder").onclick = () => api.showSource(job.id);
@@ -560,7 +552,7 @@ function refreshActions(card) {
 /** Повторный запуск: шаги снова «не начаты», прежние результаты остаются в списке. */
 function resetSteps(card) {
   for (const [id, li] of Object.entries(card.steps)) {
-    li.classList.remove("active", "done", "error");
+    li.classList.remove("active", "done", "error", "cancelled");
     li.querySelector(".step-title").textContent = STEPS.find((s) => s.id === id)?.title ?? "";
     li.querySelector(".step-detail").textContent = "";
     li.querySelector(".bar").hidden = true;
@@ -573,17 +565,23 @@ function updateStep(card, { step, state, progress, detail, title }) {
   if (!li) return;
   if (title) li.querySelector(".step-title").textContent = title; // «Загрузка на Google Диск» — облако этого видео
   if (state) {
-    li.classList.remove("active", "done", "error");
+    li.classList.remove("active", "done", "error", "cancelled");
     li.classList.add(state);
   }
   if (detail !== undefined) li.querySelector(".step-detail").textContent = detail;
   const bar = li.querySelector(".bar");
   if (progress !== undefined && li.classList.contains("active")) {
-    bar.hidden = false;
-    bar.firstElementChild.style.width = `${Math.round(progress * 100)}%`;
+    bar.hidden = progress === null;
+    bar.classList.toggle("unknown", progress === -1);
+    bar.firstElementChild.style.width = progress === -1 ? "32%" : `${Math.floor(progress * 100)}%`;
   }
   if (state && state !== "active") bar.hidden = true;
   if (step === "save" && state) lockSave(card);
+  if (state === "active" && card.state === "running") {
+    card.node.querySelector(".badge").textContent = {
+      light: "Подготовка", upload: "Загрузка", translate: "Перевод", cleanup: "Закрытие ссылки", save: "Сохранение",
+    }[step] ?? STATE_LABEL.running;
+  }
 }
 
 /** Все файлы видео (главный процесс присылает полный список: прежняя версия могла уйти в Корзину). */
@@ -644,8 +642,7 @@ function applyUpdate(card, u) {
   if (u.reset) resetSteps(card);
   if (u.voiceUsed !== undefined) card.voiceUsed = u.voiceUsed;
   if (u.langUsed !== undefined) card.langUsed = u.langUsed;
-  // голос и язык видео могла поменять сама программа (живые голоса, а речь не английская → обычные,
-  // автоопределение) — показываем, что теперь стоит у видео
+  // Яндекс мог уточнить язык во время перевода.
   if (u.lively !== undefined && u.lively !== card.lively) {
     card.lively = u.lively;
     card.node.querySelector(".job-lively").checked = u.lively;
@@ -667,9 +664,10 @@ function applyUpdate(card, u) {
   if (u.error) {
     const el = card.node.querySelector(".job-error");
     el.textContent = u.error;
-    el.hidden = false;
+    el.hidden = Object.values(card.steps).some((li) => li.classList.contains("error")
+      && li.querySelector(".step-detail").textContent === u.error);
   }
-  updateCount();
+  if (u.state && !u.step) updateCount();
 }
 
 /** Шапка очереди: сколько видео и в каком они состоянии, полоса готовности, какие кнопки нужны. */
@@ -814,6 +812,7 @@ function askUser({ title, text, buttons }) {
 /** Карточку — из списка (видео уже убрано в главном процессе). */
 function dropCard(card) {
   if (card.previewUrl) URL.revokeObjectURL(card.previewUrl);
+  visibleThumbs.unobserve(card.node);
   card.node.remove();
   cards.delete(card.id);
   $("emptyHint").hidden = cards.size > 0;
@@ -859,7 +858,7 @@ function renderFolder(dir) {
 
 async function initSettings() {
   fillLangSelect($("settingsLang"));
-  for (const n of [1, 2, 3, 4, 5, 6, 8]) {
+  for (let n = 1; n <= info.maxTranslations; n++) {
     const opt = document.createElement("option");
     opt.value = String(n);
     opt.textContent = n === 1 ? "1 видео — по очереди" : `${n} видео`;
@@ -888,7 +887,7 @@ async function initSettings() {
       const numeric = el.type === "range" || el.dataset.type === "number";
       const value = el.type === "checkbox" ? el.checked : numeric ? Number(el.value) : el.value;
       api.setSettings({ [key]: value });
-      syncDependent();
+      if (key !== "parallelJobs" && key !== "diskJobs") syncDependent();
       if (SAVE_KEYS.includes(key)) {
         saveDefaults[key] = value;
         for (const card of cards.values()) if (!card.save) renderSave(card);
@@ -920,18 +919,6 @@ function syncDependent() {
     .some((k) => document.querySelector(`[data-setting="${k}"]`).checked);
 
 
-  // с живыми голосами язык всегда английский: показываем его, а сохранённый выбор
-  // (для видео без живых голосов) возвращаем, когда их выключат
-  const lively = document.querySelector('[data-setting="livelyVoice"]').checked;
-  const langSel = $("settingsLang");
-  if (lively && !langSel.disabled) {
-    langSel.dataset.saved = langSel.value;
-    langSel.value = LIVELY_LANG;
-    langSel.disabled = true;
-  } else if (!lively && langSel.disabled) {
-    langSel.value = langSel.dataset.saved ?? "auto";
-    langSel.disabled = false;
-  }
 }
 
 $("pickFolder").onclick = async () => {
@@ -948,7 +935,6 @@ new IntersectionObserver(([e]) => $("queueBar").classList.toggle("stuck", !e.isI
 const info = await api.info();
 STEPS = info.steps;
 LANGS = info.languages;
-LIVELY_LANG = info.livelyLang;
 $("appVersion").textContent = `v${info.version}${info.portable ? " · портативная" : ""}`;
 $("repoBtn").hidden = !info.repoUrl;
 $("repoBtn").onclick = () => api.openRepo();
