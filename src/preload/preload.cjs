@@ -27,7 +27,7 @@ contextBridge.exposeInMainWorld("api", {
   addJobs: (files) => ipcRenderer.invoke("jobs:add", files),
   confirmJobs: (id, choices) => ipcRenderer.invoke("jobs:confirm", id, choices),
   stopScan: () => ipcRenderer.invoke("jobs:stopScan"),
-  setJobTrack: (id, track) => ipcRenderer.invoke("jobs:track", id, track),
+  setJobReview: (id, choice) => ipcRenderer.invoke("jobs:review", id, choice),
   listJobs: () => ipcRenderer.invoke("jobs:list"),
   cancelJob: (id) => ipcRenderer.invoke("jobs:cancel", id),
   startJob: (id) => ipcRenderer.invoke("jobs:start", id),

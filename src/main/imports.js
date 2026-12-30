@@ -138,6 +138,8 @@ export async function inspectFiles(paths, outputDir, known, notify, signal) {
           if (r.kind === "saveAudio" || r.kind === "saveVoice") {
             const audio = await probe(r.file, signal, 10_000).catch(() => null);
             if (r.unmarked && (!audio || trackChoice(audio.tracks).dub < 0)) continue;
+            // Для окна импорта показываем и неоднозначные совпадения. Разрешения на замену они не дают.
+            (item.nearby ??= []).push(r.file);
             if (!audio || audio.videos || audio.tracks.length !== 1 || (info && r.kind === "saveAudio" &&
               Math.abs(info.duration - audio.duration) > Math.max(3, info.duration * 0.03))) {
               labels.add("Проверьте соседний звук");

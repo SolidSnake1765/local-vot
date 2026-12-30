@@ -66,8 +66,12 @@ add a video, press "Start", get the translated video.
   Cards show source and output sizes. The header shows the combined size of all source files
   and the size of those still waiting or in progress.
 - **Retranslation.** Local VOT checks embedded audio and matching sidecars such as `Film [RU].m4a`
-  or `Film.rus.m4a`. Choose the source track and replace the old translation, save separately or skip.
+  or `Film.rus.m4a`. The import dialog lists matching audio files and shows which file will be replaced.
+  Choose the source track and replace the old translation, save separately or skip.
   Apply an action to a whole folder or review individual videos. Reviewed items wait for a manual start.
+  Each card shows the full source path. While a video is waiting or queued, you can change its
+  action on the card. Skipped videos stay on the list and are excluded from Start all.
+  Choose another action to include a video again.
   MP4, MKV, MOV and M4V files with one video stream support replacing a separate embedded dub.
   A single mixed track cannot be separated into the original and the dub.
   The old version moves to the Recycle Bin only after validation. If safe replacement is unavailable,

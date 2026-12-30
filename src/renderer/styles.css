@@ -292,6 +292,8 @@ option { background: var(--surface); }
 .job-file { min-width: 0; }
 .job-size, .output-size { display: block; font-size: 12px; color: #aab4d2; font-variant-numeric: tabular-nums; }
 .job-size { margin-top: 2px; }
+.job-path { margin-top: 7px; color: #aab4d2; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; user-select: all; }
+.job[data-state="skipped"] .steps, .job[data-state="skipped"] .save-row { display: none; }
 #queueSize { margin: 3px 0 5px; font-variant-numeric: tabular-nums; white-space: pre-wrap; }
 .job-name { display: block; min-width: 0; font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job-title .badge, .job-title .job-thumb, .job-title .drag-handle { flex-shrink: 0; }
@@ -749,6 +751,8 @@ option { background: var(--surface); }
 #scanStatus[hidden] { display: none; }
 .audio-source { margin-top: 10px; font-size: 12px; color: var(--muted); }
 .audio-source select { width: auto; max-width: min(390px, 100%); margin: 0; padding-block: 5px; }
+.audio-source label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.renew-detail { overflow-wrap: anywhere; color: var(--warn); }
 .track-tag { background: rgba(126,224,255,.08); border: 1px solid rgba(126,224,255,.22);
   color: var(--accent); border-radius: 20px; font-size: 12px; padding: 3px 9px; }
 .ask-card:has(.review-list) { width: min(760px, 94vw); max-height: 92vh; display: flex; flex-direction: column; }
@@ -758,6 +762,9 @@ option { background: var(--surface); }
 .review-item strong, .review-item small { display: block; overflow-wrap: anywhere; }
 .review-item small { color: var(--muted); margin-top: 6px; font-size: 12px; line-height: 1.45; }
 .review-item .review-tags { color: var(--accent); }
+.review-nearby small { margin-top: 3px; }
+.review-nearby bdi { color: var(--text); user-select: all; }
+.review-item .review-detail.replacing { color: var(--warn); }
 .review-selects { display: flex; align-items: end; gap: 12px; margin-top: 10px; }
 .review-selects label { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); }
 .review-selects select { font-size: 13px; background-color: var(--surface); }

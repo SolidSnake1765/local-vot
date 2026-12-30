@@ -7,7 +7,7 @@ window.addEventListener("error", (e) => api.logError(`${e.message} (${e.filename
 window.addEventListener("unhandledrejection", (e) => api.logError(`необработанная ошибка: ${e.reason?.stack ?? e.reason}`));
 const $ = (id) => document.getElementById(id);
 
-const STATE_LABEL = { idle: "Ожидает запуска", queued: "В очереди", running: "Идёт перевод", done: "Готово", error: "Ошибка", cancelled: "Отменено" };
+const STATE_LABEL = { idle: "Ожидает запуска", skipped: "Пропущено", queued: "В очереди", running: "Идёт перевод", done: "Готово", error: "Ошибка", cancelled: "Отменено" };
 let STEPS = [];
 let LANGS = [];
 let loggedIn = false; // можно переводить: есть вход в облако, куда загружаются копии (кнопка «Облако»)
@@ -268,6 +268,32 @@ function trackSelect(review, selected) {
   return select;
 }
 
+function dubSelect(item, selected) {
+  const dub = trackSelect(item, selected);
+  dub.setAttribute("aria-label", "Какую дорожку заменить");
+  dub.add(new Option("Не заменять встроенный звук", "-1"), 0);
+  dub.value = String(selected);
+  return dub;
+}
+
+function showNearby(row, item) {
+  if (!item.nearby?.length) return;
+  const dir = file => file.slice(0, -basename(file).length).toLowerCase();
+  const sourceDir = dir(item.file);
+  const list = document.createElement("div");
+  list.className = "review-nearby";
+  for (const file of item.nearby) {
+    const line = document.createElement("small");
+    const name = document.createElement("bdi");
+    name.textContent = dir(file) === sourceDir ? basename(file) : file;
+    name.title = file;
+    line.append(name);
+    if (!item.targets.some(t => t.file === file)) line.append(" · Автозамена недоступна");
+    list.append(line);
+  }
+  row.querySelector(".review-tags").after(list);
+}
+
 async function reviewImports({ review, count }) {
   const list = document.createElement("div");
   list.className = "review-list";
@@ -285,6 +311,7 @@ async function reviewImports({ review, count }) {
     name.textContent = basename(item.file);
     name.title = item.file;
     row.querySelector(".review-tags").textContent = item.labels.join(" · ");
+    showNearby(row, item);
     const track = trackSelect(item, item.track);
     if (!item.tracks.length) track.add(new Option("Не удалось прочитать звук", "0"));
     row.querySelector("label").append(track);
@@ -292,11 +319,8 @@ async function reviewImports({ review, count }) {
     const detail = row.querySelector(".review-detail");
     if (item.translated && rowsInBatch) mode.value = "skip";
     const embedded = item.targets.find(t => t.embedded);
-    const dub = trackSelect(item, embedded?.dub ?? -1);
+    const dub = embedded && dubSelect(item, embedded.dub);
     if (embedded) {
-      dub.setAttribute("aria-label", "Какую дорожку заменить");
-      dub.add(new Option("Не заменять встроенный звук", "-1"), 0);
-      dub.value = String(embedded.dub);
       const label = document.createElement("label");
       label.className = "replace-stream";
       label.append("При замене обновить", dub);
@@ -311,9 +335,12 @@ async function reviewImports({ review, count }) {
       mode.options[1].disabled = !targets.length;
       if (!targets.length && mode.value === "renew") mode.value = "copy";
       track.disabled = mode.value === "skip" || item.tracks.length < 2;
+      detail.classList.toggle("replacing", mode.value === "renew");
       detail.textContent = mode.value === "skip" ? "Не добавлять в очередь" : mode.value === "renew"
-        ? "Замена · " + targets.map(t => t.embedded ? `дорожка №${Number(dub.value) + 1} в этом видео` : basename(t.file)).join(", ")
+        ? "После проверки нового перевода заменим " + targets.map(t => t.embedded
+          ? `дорожку №${Number(dub.value) + 1} в этом видео` : `«${basename(t.file)}»`).join(", ")
         : !item.tracks.length ? "Проверьте файл. Замена недоступна."
+        : !targets.length && item.nearby?.length ? "Безопасная замена недоступна. Соседние файлы останутся на месте."
         : item.tracks.length === 1 && (item.tagged || !item.targets.length)
           ? "В видео одна дорожка. Если голос уже сведён с оригиналом, разделить их нельзя."
           : !targets.length && embedded ? "Для замены укажите отдельную дорожку со старым переводом."
@@ -322,7 +349,7 @@ async function reviewImports({ review, count }) {
       detail.title = targets.map(t => t.file).join("\n");
     };
     track.onchange = mode.onchange = update;
-    dub.onchange = () => { if (mode.value === "skip") mode.value = "copy"; update(); };
+    if (dub) dub.onchange = () => { if (mode.value === "skip") mode.value = "copy"; update(); };
     update();
     list.append(row);
     return { mode, track, dub, update };
@@ -349,7 +376,7 @@ async function reviewImports({ review, count }) {
     extra: [actions, list],
     buttons: [{ label: "Добавить в очередь", value: true }, { label: "Отмена", kind: "ghost", value: false }],
   });
-  return ok ? rows.map(r => ({ mode: r.mode.value, track: Number(r.track.value), dub: Number(r.dub.value) })) : null;
+  return ok ? rows.map(r => ({ mode: r.mode.value, track: Number(r.track.value), dub: Number(r.dub?.value ?? -1) })) : null;
 }
 
 export async function scanFiles(paths) {
@@ -473,10 +500,85 @@ function prepareCardTemplate() {
   }
 }
 
+function setupReview(card, job, showNote) {
+  const { review } = job;
+  const row = document.createElement("div");
+  row.className = "audio-source";
+  for (const text of review.labels) {
+    const tag = document.createElement("span");
+    tag.className = "track-tag";
+    tag.textContent = text;
+    row.append(tag);
+  }
+  const field = (text, select) => {
+    const label = document.createElement("label");
+    label.append(text, select);
+    row.append(label);
+    return label;
+  };
+  const source = review.tracks.length > 1 ? trackSelect(review, job.track) : null;
+  if (source) field("Переводить", source);
+  const embedded = review.targets.find(t => t.embedded);
+  const sidecar = review.targets.some(t => !t.embedded);
+  const initialDub = job.renew?.length
+    ? job.renew.find(t => t.embedded)?.dub ?? -1
+    : review.dub ?? embedded?.dub ?? -1;
+  const dub = embedded ? dubSelect(review, initialDub) : null;
+  const mode = document.createElement("select");
+  mode.className = "job-mode";
+  mode.add(new Option("Сохранить отдельно", "copy"));
+  mode.add(new Option("Заменить перевод", "renew"));
+  mode.add(new Option("Пропустить", "skip"));
+  const action = field("Что сделать", mode);
+  const replace = dub && field("При замене обновить", dub);
+  card.renewLabel = document.createElement("span");
+  card.renewLabel.className = "renew-detail";
+  row.append(card.renewLabel);
+  card.node.querySelector(".job-controls").after(row);
+  card.canReview = job.canReview;
+  card.renew = job.renew ?? [];
+  let track = job.track, selected = initialDub;
+  card.refreshReview = (choice) => {
+    if (choice) {
+      track = choice.track;
+      selected = choice.dub;
+      card.renew = choice.renew;
+      card.save = choice.save;
+    }
+    const editable = card.canReview && ["idle", "queued", "skipped"].includes(card.state);
+    action.hidden = !editable;
+    mode.value = card.state === "skipped" ? "skip" : card.renew.length ? "renew" : "copy";
+    mode.options[1].disabled = !sidecar && (!dub || selected < 0 || selected === track);
+    if (source) {
+      source.disabled = !editable || mode.value === "skip";
+      source.value = String(track);
+      for (const opt of source.options) opt.disabled = card.renew.some(t => t.embedded && t.dub === Number(opt.value));
+    }
+    if (dub) {
+      replace.hidden = !editable || mode.value === "skip";
+      dub.value = String(selected);
+      for (const opt of dub.options) opt.disabled = Number(opt.value) === track;
+    }
+  };
+  const change = async () => {
+    const track = Number(source?.value ?? 0);
+    let target = Number(dub?.value ?? -1);
+    if (track === target) target = -1;
+    if (!sidecar && target < 0 && mode.value === "renew") mode.value = "copy";
+    const error = await api.setJobReview(card.id, { mode: mode.value, track, dub: target });
+    if (error) card.refreshReview();
+    showNote(error);
+  };
+  mode.onchange = change;
+  if (source) source.onchange = change;
+  if (dub) dub.onchange = change;
+}
+
 function createCard(job) {
   const node = $("jobTpl").content.firstElementChild.cloneNode(true);
   node.querySelector(".job-name").textContent = job.name;
   node.querySelector(".job-name").title = job.file;
+  node.querySelector(".job-path").textContent = job.file;
   // миниатюра, как в проводнике; клик — открыть видео в плеере
   const thumb = node.querySelector(".job-thumb");
   thumb.onclick = () => api.openVideo(card.id);
@@ -507,30 +609,7 @@ function createCard(job) {
     refreshActions(card);
   };
   node.querySelector(".job-folder").onclick = () => api.showSource(card.id);
-  if (job.review) {
-    const row = document.createElement("div");
-    row.className = "audio-source";
-    for (const text of job.review.labels) {
-      const tag = document.createElement("span");
-      tag.className = "track-tag";
-      tag.textContent = text;
-      row.append(tag);
-    }
-    if (job.review.tracks.length > 1) {
-      const select = trackSelect(job.review, job.track);
-      for (const t of job.renew ?? []) if (t.embedded) select.options[t.dub].disabled = true;
-      select.onchange = async () => {
-        const accepted = await api.setJobTrack(card.id, Number(select.value));
-        select.value = String(accepted);
-      };
-      card.trackSelect = select;
-      row.append("Переводить", select);
-    }
-    card.renew = job.renew;
-    card.renewLabel = document.createElement("span");
-    row.append(card.renewLabel);
-    node.querySelector(".job-controls").after(row);
-  }
+  if (job.review) setupReview(card, job, showNote);
   setupSave(card, job.save ?? null);
   node.querySelector(".job-cancel").onclick = () => api.cancelJob(card.id);
   node.querySelector(".job-start").onclick = () => api.startJob(card.id);
@@ -556,9 +635,9 @@ function createCard(job) {
   early.delete(job.id);
 }
 
-function setState(card, state) {
+function setState(card, state, choice) {
   card.state = state;
-  if (card.trackSelect) card.trackSelect.disabled = state !== "idle";
+  card.refreshReview?.(choice);
   card.node.dataset.state = state;
   const badge = card.node.querySelector(".badge");
   badge.textContent = STATE_LABEL[state] ?? state;
@@ -566,12 +645,13 @@ function setState(card, state) {
   const active = ["queued", "running"].includes(state);
   card.node.querySelector(".job-cancel").hidden = !active;
   card.node.querySelector(".job-start").hidden = state !== "idle";
-  card.node.querySelector(".job-drop").hidden = state !== "idle";
+  card.node.querySelector(".job-drop").hidden = state !== "idle" && state !== "skipped";
   // пока идёт перевод, голос и язык уже выбраны — переключатели заморожены
   card.node.querySelector(".job-lively").disabled = state === "running";
   card.node.querySelector(".job-lang").disabled = state === "running";
   if (state === "running") card.node.querySelector(".job-note").hidden = true;
-  lockSave(card);
+  if (choice) renderSave(card);
+  else lockSave(card);
   // пока видео переводится или пересобирается заново, слушать нечего — прячем
   if (active && card.preview) card.stopPreview();
   refreshActions(card);
@@ -760,7 +840,9 @@ function lockSave(card) {
   for (const b of card.saveEls.opts) b.disabled = saving || (b.dataset.key === "embedSubs" && !s.saveVideo);
   if (card.renewLabel) {
     const active = card.renew?.filter(t => s[t.kind]) ?? [];
-    card.renewLabel.textContent = active.length ? "Замена после проверки" : "";
+    card.renewLabel.textContent = active.length ? "После проверки заменим " + active.map(t =>
+      t.embedded ? `дорожку №${t.dub + 1}` : basename(t.file)).join(", ")
+      : card.renew?.length ? "Замены не будет. Выберите нужный файл в строке «Сохранить»." : "";
     card.renewLabel.title = active.map(t => t.file).join("\n");
   }
   card.saveEls.format.disabled = saving || !s.saveVideo || Boolean(card.renew?.some(t => t.kind === "saveVideo"));
@@ -915,6 +997,7 @@ function applyUpdate(card, u) {
     updateCount();
   }
   if (u.renew) card.renew = u.renew;
+  if (u.canReview !== undefined) card.canReview = u.canReview;
   if (u.reset) resetSteps(card);
   if (u.voiceUsed !== undefined) card.voiceUsed = u.voiceUsed;
   if (u.langUsed !== undefined) card.langUsed = u.langUsed;
@@ -929,7 +1012,7 @@ function applyUpdate(card, u) {
   }
   if (u.hasTranslation !== undefined) card.hasTranslation = u.hasTranslation;
   if (u.preview !== undefined && !["queued", "running"].includes(u.state)) setupPreview(card, u.preview);
-  if (u.state && !u.step) setState(card, u.state);
+  if (u.state && !u.step) setState(card, u.state, u.choice);
   if (u.step) updateStep(card, u);
   if (u.outputs) showOutputs(card, u.outputs, u.outputBytes);
   else if (u.outputBytes?.length) {
@@ -963,7 +1046,7 @@ function renderCount() {
   lastCount = key;
   $("queueSize").hidden = !size;
   $("queueSize").textContent = size;
-  const total = cards.size;
+  const total = cards.size - count("skipped");
   const done = count("done");
   const parts = [
     ["run", count("running"), "в работе"],
@@ -971,16 +1054,17 @@ function renderCount() {
     ["idle", count("idle"), count("idle") % 10 === 1 && count("idle") % 100 !== 11 ? "ждёт запуска" : "ждут запуска"],
     ["err", count("error"), "с ошибкой"],
     ["off", count("cancelled"), "отменено"],
+    ["off", count("skipped"), "пропущено"],
   ].filter(([, n]) => n > 0);
   const stats = $("queueStats");
-  stats.hidden = total === 0;
+  stats.hidden = cards.size === 0;
   stats.replaceChildren();
   const main = document.createElement("span");
   main.className = "qs-main";
   main.innerHTML = `<b></b> из <b></b> готово`;
   main.children[0].textContent = done;
   main.children[1].textContent = total;
-  stats.append(main);
+  if (total) stats.append(main);
   for (const [kind, n, label] of parts) {
     const chip = document.createElement("span");
     chip.className = `qs-chip ${kind}`;
@@ -994,7 +1078,7 @@ function renderCount() {
   bar.querySelector(".qp-seg.done").style.width = width(done);
   bar.querySelector(".qp-seg.run").style.width = width(count("running"));
   bar.querySelector(".qp-seg.err").style.width = width(count("error"));
-  $("queuePct").textContent = `${total ? Math.round((done / total) * 100) : 0}%`;
+  $("queuePct").textContent = total ? `${Math.round((done / total) * 100)}%` : "";
 
   const idle = count("idle");
   $("startAll").hidden = idle === 0;
@@ -1008,7 +1092,7 @@ function renderCount() {
   $("pauseStatus").textContent = count("running")
     ? "Пауза. Начатые видео завершатся, остальные подождут."
     : "Очередь на паузе до нажатия «Продолжить».";
-  $("clearList").hidden = total === count("running");
+  $("clearList").hidden = cards.size === count("running");
 }
 function showPause(on) {
   paused = Boolean(on);

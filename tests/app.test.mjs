@@ -471,10 +471,139 @@ test("Папка переводов — просмотр, отмена, выбо
     await app.evaluate('document.querySelector("#askBtns button").click()');
     assert.ok(await app.waitFor('document.querySelectorAll(".job .audio-source").length === 3', 5000));
     assert.equal(await app.evaluate('window.api.listJobs().then(list => list.every(j => j.state === "idle" && j.renew.length === 1))'), true);
+    const change = async (index, selector, value) => {
+      await app.evaluate(`(() => {
+        const el = document.querySelectorAll(".job")[${index}].querySelector('${selector}');
+        el.value = "${value}";
+        el.dispatchEvent(new Event("change"));
+      })()`);
+    };
+    const modes = 'Array.from(document.querySelectorAll(".job-mode"), el => el.value)';
+    assert.deepEqual(await app.evaluate(modes), ["renew", "renew", "renew"]);
+    assert.equal(await app.evaluate('document.querySelector(".job-path").textContent'), dub);
+    await change(1, ".job-mode", "copy");
+    assert.ok(await app.waitFor('!document.querySelectorAll(".audio-source")[1].querySelector("select").options[0].disabled', 3000));
+    assert.deepEqual(await app.evaluate("window.api.listJobs().then(list => list.map(j => j.renew.length))"), [1, 0, 1]);
+    await change(1, ".audio-source select", "0");
+    assert.ok(await app.waitFor('document.querySelectorAll(".job-mode")[1].options[1].disabled', 3000));
+    await change(1, ".audio-source select", "1");
+    await change(1, '[aria-label="Какую дорожку заменить"]', "0");
+    assert.ok(await app.waitFor('!document.querySelectorAll(".job-mode")[1].options[1].disabled', 3000));
+    await change(1, ".job-mode", "renew");
+    assert.ok(await app.waitFor('document.querySelectorAll(".audio-source")[1].querySelector("select").options[0].disabled', 3000));
+    await change(1, ".job-mode", "copy");
+    await change(2, ".job-mode", "skip");
+    assert.ok(await app.waitFor('document.querySelector(".job[data-state=skipped] .job-start")?.hidden && document.querySelector("#queueStats").textContent.includes("1 пропущено")', 3000));
+    assert.deepEqual(await app.evaluate(modes), ["renew", "copy", "skip"]);
+    assert.deepEqual(await app.evaluate("window.api.listJobs().then(list => list.map(j => [j.state, j.renew.length, j.save?.saveVideo ?? null]))"),
+      [["idle", 1, true], ["idle", 0, null], ["skipped", 0, null]]);
     assert.ok(await app.close());
     const [saved] = JSON.parse(readFileSync(path.join(profile, "queue.json"), "utf8")).jobs;
     assert.equal(saved.track, 1);
     assert.equal(saved.renew[0].file, dub);
+  } finally { app.kill(); }
+  const restored = await launch(dir, 9359);
+  try {
+    assert.ok(await restored.waitFor('document.querySelectorAll(".job-mode").length === 3'));
+    assert.deepEqual(await restored.evaluate('Array.from(document.querySelectorAll(".job-mode"), el => el.value)'), ["renew", "copy", "skip"]);
+    await restored.evaluate("window.api.startAll()");
+    assert.ok(await restored.waitFor('document.querySelectorAll(".job[data-state=error]").length === 2', 5000));
+    assert.equal(await restored.evaluate('document.querySelectorAll(".job")[2].dataset.state'), "skipped");
+    assert.equal(await restored.evaluate('document.querySelector(".job-mode").parentElement.hidden'), true);
+    await restored.evaluate(`(() => {
+      const el = document.querySelectorAll(".job-mode")[2];
+      el.value = "renew";
+      el.dispatchEvent(new Event("change"));
+    })()`);
+    assert.ok(await restored.waitFor('document.querySelectorAll(".job")[2].dataset.state === "idle"', 3000));
+    assert.equal(await restored.evaluate("window.api.listJobs().then(list => list[2].renew[0].dub)"), 0);
+    assert.ok(await restored.close());
+  } finally { restored.kill(); }
+});
+
+test("Выбор в очереди на паузе — отдельная дорожка, сохранение настроек и пропуск", { skip, timeout: 60000 }, async () => {
+  const dir = path.join(base, "edit");
+  const profile = path.join(dir, "profile");
+  mkdirSync(profile, { recursive: true });
+  const file = path.join(dir, "Видео " + "x".repeat(115) + ".mp4");
+  copyFileSync(video, file);
+  const audio = path.join(dir, "Видео [RU].m4a");
+  const review = { tracks: [{ title: "Оригинал", lang: "eng", codec: "aac", channels: 2 }],
+    labels: ["Дорожка рядом"], targets: [{ file: audio, kind: "saveAudio" }] };
+  const job = { id: id(1), file, state: "queued", review, renew: review.targets, save: { saveAudio: true } };
+  writeFileSync(path.join(profile, "queue.json"), JSON.stringify({ version: 1, paused: true, jobs: [job], order: [job.id] }));
+  writeFileSync(path.join(profile, "settings.json"), JSON.stringify({ keepQueue: true, saveVideo: true, saveAudio: false }));
+  const app = await launch(dir, 9360);
+  try {
+    assert.ok(await app.waitFor('document.querySelector(".job-mode")?.value === "renew" && document.body.classList.contains("paused")'));
+    assert.equal(await app.evaluate('document.querySelector(".job-path").textContent'), file);
+    const layout = await app.evaluate(`(() => {
+      const el = document.querySelector(".job-path");
+      el.closest(".job").scrollIntoView();
+      el.style.maxWidth = "320px";
+      return [el.clientWidth, el.scrollWidth, el.offsetHeight];
+    })()`);
+    assert.ok(layout[0] > 0 && layout[1] <= layout[0] && layout[2] > 20, JSON.stringify(layout));
+    const change = mode => app.evaluate(`(() => {
+      const el = document.querySelector(".job-mode");
+      el.value = "${mode}";
+      el.dispatchEvent(new Event("change"));
+    })()`);
+    await change("copy");
+    assert.ok(await app.waitFor('!document.querySelector(".renew-detail").textContent', 3000));
+    await app.evaluate('document.querySelector(".save-opt[data-key=saveVoice]").click()');
+    assert.ok(await app.waitFor('window.api.listJobs().then(([j]) => j.save?.saveVoice === true)', 3000));
+    await change("renew");
+    assert.ok(await app.waitFor('document.querySelector(".renew-detail").textContent.includes("Видео [RU].m4a")', 3000));
+    assert.deepEqual(await app.evaluate("window.api.listJobs().then(([j]) => [j.state, j.save.saveVideo, j.save.saveAudio, j.renew[0].file])"),
+      ["queued", false, true, audio]);
+    await change("skip");
+    assert.ok(await app.waitFor('document.querySelector(".job").dataset.state === "skipped" && !document.body.classList.contains("paused") && document.querySelector("#startAll").hidden', 3000));
+    await app.evaluate("window.api.startAll()");
+    assert.deepEqual(await app.evaluate("window.api.listJobs().then(([j]) => [j.state, j.save.saveVoice, j.renew.length])"), ["skipped", true, 0]);
+    await change("copy");
+    assert.ok(await app.waitFor('document.querySelector(".job").dataset.state === "idle" && !document.querySelector("#startAll").hidden', 3000));
+    assert.ok(await app.close());
+  } finally { app.kill(); }
+});
+
+test("Импорт папки показывает имена соседних дорожек и отличает замену от неоднозначного совпадения", { skip, timeout: 60000 }, async () => {
+  const dir = path.join(base, "nearby");
+  const folder = path.join(dir, "films");
+  mkdirSync(folder, { recursive: true });
+  const raw = path.join(dir, "silence.raw");
+  writeFileSync(raw, Buffer.alloc(16000 * 2 * 8));
+  const film = path.join(folder, "A & B.mp4");
+  const audio = path.join(folder, "A & B [RU живые].m4a");
+  for (const output of [film, audio]) {
+    await new Promise((resolve, reject) => {
+      const p = spawn(FFMPEG, ["-v", "error", "-i", video, "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", raw,
+        ...(output === film ? ["-map", "0:v", "-c:v", "copy"] : []), "-map", "1:a", "-c:a", "aac", output], { windowsHide: true });
+      p.on("close", c => c ? reject(new Error("Не удалось создать тестовую дорожку")) : resolve());
+    });
+  }
+  copyFileSync(film, path.join(folder, "Double.mp4"));
+  for (const name of ["Double.rus.m4a", "Double [RU].m4a"]) copyFileSync(audio, path.join(folder, name));
+  const app = await launch(dir, 9361);
+  try {
+    assert.ok(await app.waitFor('document.getElementById("appVersion").textContent.includes("0.")'));
+    await app.evaluate(`void import("./app.js").then(m => m.scanFiles([${JSON.stringify(folder)}]))`);
+    assert.ok(await app.waitFor('document.querySelectorAll(".review-item").length === 2', 5000));
+    assert.deepEqual(await app.evaluate('Array.from(document.querySelectorAll(".review-nearby bdi"), el => el.textContent).sort()'),
+      [path.basename(audio), "Double [RU].m4a", "Double.rus.m4a"]);
+    assert.equal(await app.evaluate('document.querySelector(".review-nearby bdi").title'), audio);
+    assert.equal(await app.evaluate('document.querySelectorAll(".review-mode")[1].options[1].disabled'), true);
+    assert.match(await app.evaluate('document.querySelectorAll(".review-nearby")[1].textContent'), /Автозамена недоступна/);
+    await app.evaluate('document.querySelector(".review-actions button").click()');
+    assert.equal(await app.evaluate('document.querySelector(".review-detail").textContent'),
+      "После проверки нового перевода заменим «A & B [RU живые].m4a»");
+    await app.evaluate('document.querySelector(".review-actions button:nth-of-type(2)").click()');
+    assert.equal(await app.evaluate('document.querySelector(".review-detail").textContent'), "Старые файлы останутся на месте.");
+    await app.evaluate('document.querySelector(".review-actions button").click()');
+    await app.evaluate('document.querySelector("#askBtns button").click()');
+    assert.ok(await app.waitFor('document.querySelector(".renew-detail")?.textContent.includes("A & B [RU живые].m4a")', 5000));
+    assert.deepEqual(await app.evaluate("window.api.listJobs().then(list => list.map(j => j.renew[0].file))"), [audio]);
+    assert.ok(await app.close());
   } finally { app.kill(); }
 });
 
