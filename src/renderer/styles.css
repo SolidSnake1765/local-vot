@@ -201,15 +201,15 @@ select:hover:not(:disabled) { border-color: #3a4470; background-color: var(--sur
 select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* Выпадающий список внутри Chromium, без системного всплывающего окна. */
 @supports (appearance: base-select) {
-  #parallelJobs, #parallelJobs::picker(select) { appearance: base-select; }
-  #parallelJobs { background-image: none; padding-right: 10px; }
-  #parallelJobs::picker(select) {
+  :is(#parallelJobs, #diskJobs), :is(#parallelJobs, #diskJobs)::picker(select) { appearance: base-select; }
+  :is(#parallelJobs, #diskJobs) { background-image: none; padding-right: 10px; }
+  :is(#parallelJobs, #diskJobs)::picker(select) {
     max-height: min(340px, 45vh); padding: 4px; background: var(--surface);
     color: var(--text); border-radius: 10px; border: 1px solid var(--border);
   }
-  #parallelJobs option { padding: 5px 8px; border-radius: 6px; }
-  #parallelJobs option:hover, #parallelJobs option:focus { background: var(--surface-3); }
-  #parallelJobs option:checked { color: var(--accent); background: var(--surface-2); }
+  :is(#parallelJobs, #diskJobs) option { padding: 5px 8px; border-radius: 6px; }
+  :is(#parallelJobs, #diskJobs) option:hover, :is(#parallelJobs, #diskJobs) option:focus { background: var(--surface-3); }
+  :is(#parallelJobs, #diskJobs) option:checked { color: var(--accent); background: var(--surface-2); }
 }
 select:disabled { opacity: .55; cursor: default; }
 option { background: var(--surface); }

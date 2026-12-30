@@ -19,7 +19,7 @@ const wait = (s) => new Promise((r) => setTimeout(r, s * 1000));
 const enter = async (kind, sec) => {
   calls.active[kind]++;
   calls.peak[kind] = Math.max(calls.peak[kind], calls.active[kind]);
-  try { await wait(sec); } finally { calls.active[kind]--; }
+  try { await (world.gate?.(kind) ?? wait(sec)); } finally { calls.active[kind]--; }
 };
 
 mock.module(src("config.js"), { namedExports: { loadSettings: () => ({ ...settings }) } });
@@ -62,7 +62,7 @@ mock.module(src("media.js"), { namedExports: {
 } });
 mock.module(src("log.js"), { namedExports: { log: { info() {}, warn() {}, error() {} } } });
 
-const { runJob, reserveDiskTurn } = await import(src("pipeline.js"));
+const { runJob, reserveDiskTurn, wakeDiskTurn } = await import(src("pipeline.js"));
 
 let seq = 0;
 async function run(job, opts = {}) {
@@ -170,6 +170,33 @@ test("«Копия и сборка» по 2: две копии идут сраз
   const res = await Promise.all(jobs);
   assert.ok(res.every((r) => r.ok), res.map((r) => r.error).join("; "));
   assert.equal(calls.peak.light, 2);
+});
+
+test("16 заданий, повышение лимита с 8 до 15 прямо во время копирования и сборки", { timeout: 15000 }, async () => {
+  const gates = { light: Promise.withResolvers(), save: Promise.withResolvers() };
+  const reached = Promise.withResolvers();
+  world.gate = (kind) => {
+    if (kind === "light" && calls.active.light === 8) reached.resolve();
+    if (calls.active[kind] === 15) gates[kind].resolve();
+    return gates[kind].promise;
+  };
+  settings.diskJobs = 8;
+  settings.saveAudio = true;
+  calls.peak = { light: 0, save: 0 };
+  try {
+    const tasks = Array.from({ length: 16 }, () => run({}));
+    await reached.promise;
+    assert.equal(calls.peak.light, 8);
+    settings.diskJobs = 15;
+    wakeDiskTurn();
+    const results = await Promise.all(tasks);
+    assert.ok(results.every(r => r.ok), results.map(r => r.error).join("; "));
+    assert.deepEqual(calls.peak, { light: 15, save: 15 });
+  } finally {
+    delete world.gate;
+    settings.diskJobs = 2;
+    settings.saveAudio = false;
+  }
 });
 
 test("по одному: копии строго по одной", async () => {

@@ -10,7 +10,7 @@ import { readdir, rename, rm, stat } from "node:fs/promises";
 import { describeMix, origAudio, origAudioPath, profilePath, reserveDiskTurn, runJob, STEPS, translationCacheDir, wakeDiskTurn } from "./pipeline.js";
 import { loadQueue, removeQueueFile, saveQueue, serializeJob } from "./persist.js";
 import { grabFrame, probe, renderPreview, setTempDir } from "./media.js";
-import { limiter, MAX_TRANSLATIONS } from "./limit.js";
+import { limiter, MAX_PARALLEL_JOBS } from "./limit.js";
 import { stopThumbHelper, windowsThumb } from "./thumbs.js";
 import { isPortable, setupDataPaths, workRoot } from "./paths.js";
 import { SOURCE_LANGS } from "./languages.js";
@@ -120,8 +120,6 @@ function sortQueue() {
 /** Видео ни разу не запускалось (нет ни перевода, ни копии на Диске, ни файлов) — можно вернуть в «ожидает». */
 const neverRan = (job) => !job.translation && !job.diskPath && !job.outputs?.length;
 
-/** Сколько видео переводить одновременно (настройка «Одновременно переводить»). */
-const parallelLimit = () => loadSettings().parallelJobs;
 let needsSort = false;
 let scheduled = false;
 let queuePaused = false;
@@ -160,9 +158,9 @@ function drainQueue() {
   if (holdQueue || queuePaused || shuttingDown) return;
   if (needsSort) sortQueue();
   needsSort = false;
-  const limit = parallelLimit();
+  const { parallelJobs: limit, diskJobs } = loadSettings();
   // Не накапливать сотни ожидающих сборок и их временных файлов.
-  const ceiling = limit + Math.max(2, Number(loadSettings().diskJobs) || 1);
+  const ceiling = limit + Math.max(2, diskJobs);
   let started = 0;
   while (slots.size < limit && running.size < ceiling && queue.length) {
     if (++started > 3) return pump();
@@ -900,7 +898,7 @@ const REPO_URL = (() => {
     return "";
   }
 })();
-ipcMain.handle("app:info", () => ({ queuePaused, steps: STEPS, maxTranslations: MAX_TRANSLATIONS, version: app.getVersion(), languages: SOURCE_LANGS,
+ipcMain.handle("app:info", () => ({ queuePaused, steps: STEPS, maxParallelJobs: MAX_PARALLEL_JOBS, version: app.getVersion(), languages: SOURCE_LANGS,
   videoExt: VIDEO_EXT, repoUrl: REPO_URL, portable: isPortable() }));
 ipcMain.handle("app:openRepo", () => { if (REPO_URL) shell.openExternal(REPO_URL); });
 ipcMain.handle("settings:get", () => loadSettings());

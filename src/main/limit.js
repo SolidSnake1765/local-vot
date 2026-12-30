@@ -1,6 +1,6 @@
-export const MAX_TRANSLATIONS = 15;
-export function translationLimit(value) {
-  return Math.min(MAX_TRANSLATIONS, Math.max(1, Math.trunc(Number(value)) || 1));
+export const MAX_PARALLEL_JOBS = 15;
+export function parallelJobsLimit(value) {
+  return Math.min(MAX_PARALLEL_JOBS, Math.max(1, Math.trunc(Number(value)) || 1));
 }
 
 // Ограничители одновременной работы: не больше n задач сразу (limiter) или по правилу для работ

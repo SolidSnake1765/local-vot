@@ -412,8 +412,7 @@ export async function appendAdts(file, output, first, end, signal) {
 async function encodeAac(inputs, graph, out, { kbps, fast = false, single = false, duration, onProgress, signal, picture = null, after = [] }) {
   const codec = ["-c:a", "aac", "-b:a", `${kbps}k`, ...(fast ? ["-aac_coder", "fast"] : [])];
   if (!graph.endsWith("[mix]")) throw new Error("encodeAac: граф должен кончаться выходом [mix]");
-  // ядра делятся между видео, которые кодируются одновременно («Копия и сборка» — до 8): иначе 8 видео
-  // запустили бы по 16 ffmpeg — 128 процессов, памяти много, а быстрее не станет
+  // Общий предел для всех видео, даже если одновременно разрешены 15 копий и 15 сборок.
   signal?.throwIfAborted();
   // На коротком ролике запуск дополнительных процессов дороже выигрыша.
   const n = single ? 1 : Math.min(16, Math.floor(duration / 22), budget - activeEncoders);

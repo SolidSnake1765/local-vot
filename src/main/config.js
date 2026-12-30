@@ -1,7 +1,7 @@
 // Ключи приложения Яндекса и пользовательские настройки.
 import { app } from "electron";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { translationLimit } from "./limit.js";
+import { parallelJobsLimit } from "./limit.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -72,8 +72,14 @@ export function loadSettings() {
     } catch {
       cached = { ...DEFAULT_SETTINGS };
     }
+    normalizeLimits(cached);
   }
-  return { ...cached, parallelJobs: translationLimit(cached.parallelJobs) };
+  return { ...cached };
+}
+
+function normalizeLimits(settings) {
+  settings.parallelJobs = parallelJobsLimit(settings.parallelJobs);
+  settings.diskJobs = parallelJobsLimit(settings.diskJobs);
 }
 
 let pendingWrite;
@@ -87,7 +93,7 @@ export { flushSettings };
 
 export function saveSettings(patch) {
   const next = { ...loadSettings(), ...patch };
-  next.parallelJobs = translationLimit(next.parallelJobs);
+  normalizeLimits(next);
   cached = next;
   clearTimeout(pendingWrite);
   pendingWrite = setTimeout(flushSettings, 200);

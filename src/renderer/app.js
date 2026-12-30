@@ -964,13 +964,13 @@ function renderFolder(dir) {
 
 async function initSettings() {
   fillLangSelect($("settingsLang"));
-  for (let n = 1; n <= info.maxTranslations; n++) {
+  for (let n = 1; n <= info.maxParallelJobs; n++) {
     const opt = document.createElement("option");
     opt.value = String(n);
     opt.textContent = n === 1 ? "1 видео — по очереди" : `${n} видео`;
     $("parallelJobs").append(opt);
   }
-  for (const n of [1, 2, 3, 4, 6, 8]) {
+  for (let n = 1; n <= info.maxParallelJobs; n++) {
     const opt = document.createElement("option");
     opt.value = String(n);
     opt.textContent = n === 1 ? "По одному — для слабых ПК и HDD" : `По ${n} видео сразу`;

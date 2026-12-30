@@ -68,7 +68,7 @@ add a video, press "Start", get the translated video.
 - **Pause the queue.** Active videos finish while the rest wait for you to resume.
   Pausing turns off automatic shutdown. If you keep the queue between launches, it stays paused.
 - **1 to 15 simultaneous translations.** Change the limit without interrupting active jobs.
-  Yandex may queue new requests. A separate setting controls local preparation and assembly.
+  Yandex may queue new requests. A separate setting allows up to 15 copies and 15 assemblies at once.
   For slower computers and hard drives, choose one at a time.
 - **Progress.** Downloads show the amount received, speed and percentage when the size is known.
   Saving shows an estimate for the current phase after a few speed measurements.

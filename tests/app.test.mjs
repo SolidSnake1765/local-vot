@@ -263,6 +263,7 @@ test("200 карточек, 90 смен лимита, язык и оформле
       const byId = (id) => document.getElementById(id);
       const change = (el, v) => { el.value = v; el.dispatchEvent(new Event("change")); };
       const jobs = byId("parallelJobs");
+      const disk = byId("diskJobs");
       const lang = document.querySelector(".job-lang");
       change(lang, "ko");
       change(byId("season"), "winter");
@@ -280,19 +281,24 @@ test("200 карточек, 90 смен лимита, язык и оформле
       }
       change(byId("season"), "off");
       await window.api.startAll();
-      for (let i = 0; i < 90; i++) change(jobs, String((i % 15) + 1));
+      for (let i = 0; i < 90; i++) {
+        change(jobs, String((i % 15) + 1));
+        change(disk, String(15 - (i % 15)));
+      }
+      change(disk, "15");
       const saved = await window.api.getSettings();
-      return [jobs.options.length, saved.parallelJobs, byId("settingsLang").disabled, byId("settingsLang").value,
+      return [jobs.options.length, saved.parallelJobs, disk.options.length, saved.diskJobs, getComputedStyle(disk).appearance, byId("settingsLang").disabled, byId("settingsLang").value,
         lang.value, document.querySelector(".job-lively").checked, winter, byId("snow").hidden, themes];
     })()`);
-    assert.deepEqual(state, [15, 15, false, "ja", "ko", true, true, true, [
+    assert.deepEqual(state, [15, 15, 15, 15, "base-select", false, "ja", "ko", true, true, true, [
       ["frost", true, "none", "snowfall", false],
       ["spring", true, "none", "drifting", false], ["summer", true, "none", "firefly", false],
       ["autumn", true, "none", "drifting", false], ["halloween", true, "none", "firefly", false],
     ]]);
     assert.ok(await app.waitFor('document.querySelectorAll(\'.job[data-state="error"]\').length === 200'));
     assert.ok(await app.close());
-    assert.equal(JSON.parse(readFileSync(path.join(profile, "settings.json"), "utf8")).parallelJobs, 15);
+    const saved = JSON.parse(readFileSync(path.join(profile, "settings.json"), "utf8"));
+    assert.deepEqual([saved.parallelJobs, saved.diskJobs], [15, 15]);
     assert.doesNotMatch(app.log(), /ERROR +\[окно\]/);
   } finally { app.kill(); }
 });
