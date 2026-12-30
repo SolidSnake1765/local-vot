@@ -62,6 +62,8 @@ add a video, press "Start", get the translated video.
   visible while you scroll the list), "Cancel all", "Clear".
   The list can be **kept between launches** — unfinished videos continue by themselves; the app can **shut down
   the PC when the queue is done**.
+  Cards show source and output sizes. The header shows the combined size of all source files
+  and the size of those still waiting or in progress.
 - **Pause the queue.** Active videos finish while the rest wait for you to resume.
   Pausing turns off automatic shutdown. If you keep the queue between launches, it stays paused.
 - **1 to 15 simultaneous translations.** Change the limit without interrupting active jobs.

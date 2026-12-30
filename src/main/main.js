@@ -69,7 +69,7 @@ const slots = new Set();
 let batch = { done: 0, failed: 0 };
 
 function publicJob(j) {
-  return { id: j.id, file: j.file, name: j.name, state: j.state, lively: j.lively, lang: j.lang,
+  return { id: j.id, file: j.file, name: j.name, bytes: j.bytes ?? null, outputBytes: j.outputBytes, state: j.state, lively: j.lively, lang: j.lang,
     voiceUsed: j.voiceUsed, langUsed: j.langUsed, save: j.save ?? null };
 }
 
@@ -236,6 +236,7 @@ async function runOne(job) {
     progress.flush();
     const { files, stuck } = await replaceOutputs(job.replace ? (job.outputs ?? []) : [], outputs);
     job.outputs = [...(job.replace ? [] : job.outputs ?? []), ...files];
+    job.outputBytes = undefined;
     // звук, с которым собраны файлы, закрепляется за видео: дальше его меняют только в карточке
     job.sound = soundUsed;
     job.savedSound = soundUsed;
@@ -249,6 +250,7 @@ async function runOne(job) {
     send("job:update", { id: job.id, state: "done", outputs: job.outputs, voiceUsed: lively, langUsed: lang, lively: job.lively, lang: job.lang,
       hasTranslation: true, preview: previewInfo(job),
       note: stuck ? `Прежнюю версию убрать не удалось (файлов: ${stuck}) — возможно, она открыта в плеере. Новая сохранена рядом.` : "" });
+    refreshSizes([job]);
   } catch (e) {
     progress?.flush();
     job.state = job.controller.signal.aborted ? "cancelled" : "error";
@@ -395,11 +397,13 @@ function restoreJobs(saved) {
     const job = { ...rec, controller: new AbortController(), no: ++jobCounter };
     if (job.state !== "queued" || (job.mode === "remux" && !job.translation)) job.mode = "translate";
     job.mode ??= "translate";
+    job.lang ??= "auto";
     hideVideo(job.file, job.no);
     jobs.set(job.id, job);
   }
   order = [...new Set([...saved.order.filter((id) => jobs.has(id)), ...jobs.keys()])];
   for (const id of order) if (jobs.get(id).state === "queued") queue.push(jobs.get(id));
+  sizesToRefresh = [...jobs.values()];
   holdQueue = queue.length > 0;
   queuePaused = holdQueue && saved.paused === true;
   // окно не спросило список (сбой интерфейса) — не держим очередь вечно
@@ -408,7 +412,13 @@ function restoreJobs(saved) {
 }
 
 // окно при запуске: восстановленный список (карточки с шагами, файлами и прослушиванием)
+let sizesToRefresh;
 ipcMain.handle("jobs:list", () => {
+  // После первого запроса окна обновить размеры из старых списков, не задерживая ответ.
+  if (sizesToRefresh) {
+    setImmediate(refreshSizes, sizesToRefresh);
+    sizesToRefresh = null;
+  }
   const list = order.map((id) => jobs.get(id)).filter(Boolean).map((j) => ({
     ...publicJob(j), outputs: j.outputs ?? [], hasTranslation: Boolean(j.translation), preview: previewInfo(j), error: j.error ?? "",
     steps: j.state === "queued" ? null : (j.steps ?? null),
@@ -551,6 +561,28 @@ async function replaceOutputs(old, fresh) {
   return { files: [...kept, ...files], stuck };
 }
 
+// Читаем только метаданные. Недоступный диск не превращает файл в пустой.
+async function fileBytes(file) {
+  const info = await stat(file).catch(() => null);
+  return info?.isFile() ? info.size : null;
+}
+
+async function refreshSizes(list) {
+  for (let i = 0; i < list.length && !shuttingDown; i += 12) {
+    await Promise.all(list.slice(i, i + 12).map(async (job) => {
+      if (!jobs.has(job.id)) return;
+      const outputs = job.outputs;
+      const bytes = await fileBytes(job.file);
+      const outputBytes = [];
+      for (const file of outputs ?? []) outputBytes.push(await fileBytes(file));
+      if (shuttingDown || !jobs.has(job.id) || outputs !== job.outputs) return;
+      if (job.bytes === bytes && !outputBytes.length) return;
+      Object.assign(job, { bytes, outputBytes });
+      send("job:update", { id: job.id, bytes, outputBytes });
+    }));
+  }
+}
+
 /**
  * Добавляет в очередь файлы и папки. Из папок берём только то, что ещё не переведено; видео,
  * которые уже есть в списке, не дублируем. Возвращает добавленные задания и пояснение, что пропущено.
@@ -563,13 +595,14 @@ async function addJobs(paths) {
   let foldersEmpty = 0;
   const rejected = []; // отдельные файлы, которые не видео (в папках прочие файлы просто не берём)
   const files = [];
+  const sizes = new Map();
   // папка сохранения — один раз на всё добавление (в ней ищем уже готовые переводы)
   let outputFiles = null;
   for (const p of paths) {
     const info = await stat(p).catch(() => null);
     if (!info) { rejected.push(p); continue; }
     if (!info.isDirectory()) {
-      if (isVideo(p)) files.push(p);
+      if (isVideo(p)) { files.push(p); sizes.set(p, info.size); }
       else rejected.push(p);
       continue;
     }
@@ -584,10 +617,9 @@ async function addJobs(paths) {
       else files.push(file);
     }
   }
-  // размеры — только для журнала; все сразу, а не по одному
-  const sizes = new Map();
+  // Для отдельных файлов размер уже есть. У файлов из папок узнаём небольшими группами.
   for (let i = 0; i < files.length; i += 32) {
-    await Promise.all(files.slice(i, i + 32).map(async (f) => sizes.set(f, (await stat(f).catch(() => null))?.size ?? 0)));
+    await Promise.all(files.slice(i, i + 32).filter((f) => !sizes.has(f)).map(async (f) => sizes.set(f, await fileBytes(f))));
   }
   // что уже в списке — после всех ожиданий: пока читались папки, могли добавить что-то ещё (вторую папку);
   // дальше до конца функции ожиданий нет, так что одно видео дважды не попадёт
@@ -603,9 +635,10 @@ async function addJobs(paths) {
     // без «Запускать сразу» видео ждёт кнопки «Старт» / «Запустить все» — можно расставить порядок
     const no = ++jobCounter;
     hideVideo(file, no);
-    const bytes = sizes.get(file) ?? 0;
-    log.info(`видео #${no}`, `добавлено: ${path.extname(file).slice(1).toUpperCase()}, ${(bytes / 1024 ** 3).toFixed(2)} ГБ`);
-    const job = { id: randomUUID(), no, file, name: path.basename(file), state: settings.autoStart ? "queued" : "idle",
+    const bytes = sizes.get(file);
+    const size = bytes == null ? "размер неизвестен" : `${(bytes / 1024 ** 3).toFixed(2)} ГБ`;
+    log.info(`видео #${no}`, `добавлено: ${path.extname(file).slice(1).toUpperCase()}, ${size}`);
+    const job = { id: randomUUID(), no, file, bytes, name: path.basename(file), state: settings.autoStart ? "queued" : "idle",
       controller: new AbortController(), lively, lang, diskPath: null, duration: null, voiceUsed: null, langUsed: null };
     jobs.set(job.id, job);
     order.push(job.id);

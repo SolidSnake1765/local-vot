@@ -109,6 +109,8 @@ test("список видео между запусками: восстанов�
     // список на месте и недоделанное уже отработало (без входа — ошибкой)
     await app.waitFor(`document.querySelectorAll(".job").length === 4
       && document.querySelector('.job[data-id="${id(4)}"]')?.dataset.state === "error"`);
+    assert.ok(await app.waitFor(`document.querySelector(".output-size")?.textContent.endsWith("КБ")
+      && document.querySelectorAll(".job-size").length === 4 && document.getElementById("queueSize").textContent.includes("В работе")`));
     const cards = await app.evaluate(cardsJs);
     assert.deepEqual(cards.map((c) => c.id), [id(3), id(1), id(4), id(2)], "порядок");
     const [idle, done, resumed, failed] = cards;
@@ -238,6 +240,8 @@ test("Ошибка сохранения — основной вариант по
     assert.ok(await app.waitFor('document.querySelector(".job-remux")?.textContent === "Повторить сохранение"'));
     await app.evaluate('document.querySelector(".job-remux").click()');
     assert.ok(await app.waitFor('document.querySelector(".job")?.dataset.state === "done"'));
+    assert.ok(await app.waitFor('document.querySelector(".output-size")?.textContent === "10 Б"'));
+    assert.doesNotMatch(app.log(), /ERROR +\[окно\]/);
     assert.equal(readFileSync(path.join(dir, "clip [RU живые, голос].mp3"), "utf8"), "test audio");
     assert.ok(await app.close());
   } finally { app.kill(); }
@@ -291,7 +295,8 @@ test("Пауза держит очередь при смене лимита, д�
   let app = await launch(dir, 9357);
   try {
     assert.ok(await app.waitFor('document.querySelector(".job") && document.body.classList.contains("paused")'));
-    await app.evaluate(`window.api.addJobs([${JSON.stringify(second)}])`);
+    const added = await app.evaluate(`window.api.addJobs([${JSON.stringify(second)}])`);
+    assert.equal(added.added[0].bytes, readFileSync(second).length);
     await app.evaluate('window.api.setSettings({ parallelJobs: 15, diskJobs: 2 })');
     assert.deepEqual(await app.evaluate("window.api.listJobs().then(list => list.map(j => j.state))"), ["queued", "queued"]);
     assert.ok(await app.close());

@@ -1,5 +1,6 @@
 // Интерфейс: перетаскивание видео, вход в Яндекс, очередь заданий, настройки.
 import { seasonalDecor } from "./season.js";
+import { formatSize, sizeTitle, queueSize } from "./sizes.js";
 const api = window.api;
 // ошибки интерфейса — в журнал программы (иначе их никто не увидит)
 window.addEventListener("error", (e) => api.logError(`${e.message} (${e.filename?.split("/").pop()}:${e.lineno})${e.error?.stack ? "\n" + e.error.stack : ""}`));
@@ -11,7 +12,7 @@ let STEPS = [];
 let LANGS = [];
 let loggedIn = false; // можно переводить: есть вход в облако, куда загружаются копии (кнопка «Облако»)
 let storage = "yandex"; // выбранное облако (id из clouds.js)
-const langName = (code) => LANGS.find((l) => l.code === code)?.name ?? code;
+const langName = (code) => LANGS.find((l) => l.code === code)?.name ?? code ?? "Авто";
 
 const fmtTime = (sec) => {
   const s = Math.max(0, Math.floor(sec));
@@ -307,6 +308,7 @@ function createCard(job) {
   const card = { id: job.id, node, steps, state: job.state, lively: job.lively, lang: job.lang,
     voiceUsed: job.voiceUsed ?? null, langUsed: job.langUsed ?? null };
 
+  updateSize(card, job.bytes);
   const toggle = node.querySelector(".job-lively");
   const langSelect = node.querySelector(".job-lang");
   const note = node.querySelector(".job-note");
@@ -596,11 +598,11 @@ function updateStep(card, { step, state, progress, detail, title }) {
 }
 
 /** Все файлы видео (главный процесс присылает полный список: прежняя версия могла уйти в Корзину). */
-function showOutputs(card, outputs) {
+function showOutputs(card, outputs, sizes) {
   const box = card.node.querySelector(".outputs");
   box.replaceChildren();
   box.hidden = !outputs.length;
-  for (const p of outputs) {
+  for (const [index, p] of outputs.entries()) {
     const row = document.createElement("div");
     row.className = "output";
     const fileName = p.split(/[\\/]/).pop();
@@ -615,7 +617,13 @@ function showOutputs(card, outputs) {
     btn.className = "btn btn-small btn-ghost";
     btn.textContent = "Показать в папке";
     btn.onclick = () => api.showItem(p);
-    row.append(ext, name, btn);
+    const info = document.createElement("span");
+    info.className = "output-info";
+    const size = document.createElement("span");
+    size.className = "output-size";
+    if (sizes) displaySize(size, sizes[index]);
+    info.append(name, size);
+    row.append(ext, info, btn);
     box.append(row);
   }
 }
@@ -649,7 +657,20 @@ function updateCount() {
   });
 }
 
+function displaySize(el, bytes) {
+  el.textContent = formatSize(bytes);
+  el.title = sizeTitle(bytes);
+}
+function updateSize(card, bytes) {
+  card.bytes = bytes;
+  displaySize(card.node.querySelector(".job-size"), bytes);
+}
+
 function applyUpdate(card, u) {
+  if (u.bytes !== undefined && card.bytes !== u.bytes) {
+    updateSize(card, u.bytes);
+    updateCount();
+  }
   if (u.reset) resetSteps(card);
   if (u.voiceUsed !== undefined) card.voiceUsed = u.voiceUsed;
   if (u.langUsed !== undefined) card.langUsed = u.langUsed;
@@ -666,7 +687,10 @@ function applyUpdate(card, u) {
   if (u.preview !== undefined && !["queued", "running"].includes(u.state)) setupPreview(card, u.preview);
   if (u.state && !u.step) setState(card, u.state);
   if (u.step) updateStep(card, u);
-  if (u.outputs) showOutputs(card, u.outputs);
+  if (u.outputs) showOutputs(card, u.outputs, u.outputBytes);
+  else if (u.outputBytes?.length) {
+    card.node.querySelectorAll(".output-size").forEach((el, i) => displaySize(el, u.outputBytes[i]));
+  }
   if (u.note !== undefined) {
     const el = card.node.querySelector(".job-note");
     el.textContent = u.note;
@@ -690,9 +714,12 @@ function renderCount() {
   for (const c of list) by[c.state] = (by[c.state] ?? 0) + 1;
   const count = (...states) => states.reduce((n, st) => n + (by[st] ?? 0), 0);
   // ничего не поменялось (идёт только прогресс внутри шагов) — шапку не трогаем
-  const key = JSON.stringify([by, paused]);
+  const size = queueSize(list);
+  const key = JSON.stringify([by, paused, size]);
   if (key === lastCount) return;
   lastCount = key;
+  $("queueSize").hidden = !size;
+  $("queueSize").textContent = size;
   const total = list.length;
   const done = count("done");
   const parts = [
@@ -986,7 +1013,7 @@ for (const job of await api.listJobs()) {
   createCard(job);
   const card = cards.get(job.id);
   for (const [step, st] of Object.entries(job.steps ?? {})) applyUpdate(card, { id: job.id, step, state: st.state ?? undefined, detail: st.detail, title: st.title });
-  applyUpdate(card, { id: job.id, state: job.state, outputs: job.outputs, hasTranslation: job.hasTranslation, preview: job.preview,
+  applyUpdate(card, { id: job.id, state: job.state, outputs: job.outputs, outputBytes: job.outputBytes, hasTranslation: job.hasTranslation, preview: job.preview,
     error: job.state === "error" ? job.error : "" });
 }
 updateCount();

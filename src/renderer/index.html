@@ -68,6 +68,7 @@
           <button class="btn btn-small start-all" id="startAll" type="button" hidden>▶ Запустить все</button>
         </div>
       </div>
+      <div id="queueSize" class="muted small" hidden></div>
       <div id="pauseStatus" role="status" hidden></div>
       <div class="queue-progress" id="queueProgress" hidden>
         <div class="qp-track"><i class="qp-seg done"></i><i class="qp-seg run"></i><i class="qp-seg err"></i></div>
@@ -256,7 +257,7 @@
         <div class="job-title">
           <span class="drag-handle" title="Перетащите, чтобы поменять порядок в очереди"></span>
           <button class="job-thumb loading" type="button" title="Открыть видео в плеере"><img alt="" hidden></button>
-          <span class="job-name"></span>
+          <span class="job-file"><span class="job-name"></span><span class="job-size"></span></span>
           <span class="badge"></span>
         </div>
         <!-- действия с видео — отдельно от его настроек, справа от названия -->

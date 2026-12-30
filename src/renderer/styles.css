@@ -289,7 +289,11 @@ option { background: var(--surface); }
    Узкая карточка: действия переходят на строку ниже (вправо), а не сжимают название до пары букв */
 .job-title { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 340px; }
 .job-run { display: flex; align-items: center; gap: 8px; flex-shrink: 0; margin-left: auto; }
-.job-name { flex: 0 1 auto; min-width: 0; font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-file { min-width: 0; }
+.job-size, .output-size { display: block; font-size: 12px; color: #aab4d2; font-variant-numeric: tabular-nums; }
+.job-size { margin-top: 2px; }
+#queueSize { margin: 3px 0 5px; font-variant-numeric: tabular-nums; white-space: pre-wrap; }
+.job-name { display: block; min-width: 0; font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job-title .badge, .job-title .job-thumb, .job-title .drag-handle { flex-shrink: 0; }
 .badge {
   display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
@@ -373,7 +377,8 @@ option { background: var(--surface); }
   flex-shrink: 0; font-size: 10px; font-weight: 700; line-height: 1; letter-spacing: .05em;
   padding: 4px 6px; border-radius: 5px; color: #0d1120; background: var(--ok);
 }
-.output .file { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.output-info { flex: 1; min-width: 0; }
+.output .file { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* предпрослушивание */
 .preview {
