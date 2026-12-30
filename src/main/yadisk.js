@@ -1,6 +1,8 @@
 // Яндекс Диск через официальный REST API: загрузка в папку приложения
 // («Приложения/<имя приложения>»), публикация, снятие публикации, удаление.
-import { createReadStream, statSync } from "node:fs";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { requestSignal } from "./request.js";
 import { randomUUID } from "node:crypto";
 import https from "node:https";
 import path from "node:path";
@@ -25,16 +27,16 @@ async function api(token, method, endpoint, params = {}, signal, extraHeaders = 
   const url = `${API}${endpoint}?${new URLSearchParams(params)}`;
   // Диск иногда отвечает 500/503 на ровном месте — повторяем; 4xx (нет прав, нет файла) не повторяем
   for (let attempt = 0; ; attempt++) {
-    let res;
+    let res, text;
     try {
-      res = await fetch(url, { method, headers: { ...extraHeaders, Authorization: `OAuth ${token}` }, signal });
+      res = await fetch(url, { method, headers: { ...extraHeaders, Authorization: `OAuth ${token}` }, signal: requestSignal(signal) });
+      text = await res.text();
     } catch (e) {
       if (signal?.aborted || attempt >= RETRY_DELAYS.length) throw e;
       log.warn("Диск", `${method} ${endpoint}: сбой сети, повтор ${attempt + 1}`, e);
       await sleep(RETRY_DELAYS[attempt], signal);
       continue;
     }
-    const text = await res.text();
     // при сбое Диск отвечает и HTML-страницей (502/504) — разбор не должен ронять повтор
     let data = {};
     try { data = text ? JSON.parse(text) : {}; } catch { /* не JSON */ }
@@ -42,7 +44,7 @@ async function api(token, method, endpoint, params = {}, signal, extraHeaders = 
     // 423 у загрузки — лимит загрузки (ниже); у остальных — «над ресурсом выполняется другая операция»
     // (было у публикации сразу после загрузки): это временно — повторяем, как 500/503
     const busy = res.status === 423 && endpoint !== "/resources/upload";
-    if ((res.status >= 500 || busy) && attempt < RETRY_DELAYS.length) {
+    if ((res.status >= 500 || res.status === 429 || busy) && attempt < RETRY_DELAYS.length) {
       log.warn("Диск", `${method} ${endpoint}: ответ ${res.status}, повтор ${attempt + 1}`);
       await sleep(RETRY_DELAYS[attempt], signal);
       continue;
@@ -69,13 +71,11 @@ function uploadLimitError() {
 }
 
 /** Отправляет файл по адресу загрузки с отслеживанием прогресса. */
-function putFile(href, file, onProgress, signal) {
-  const size = statSync(file).size;
+function putFile(href, file, size, onProgress, signal) {
   return new Promise((resolve, reject) => {
     const req = https.request(href, { method: "PUT", headers: { "Content-Length": size }, signal }, (res) => {
       res.on("error", (e) => reject(Object.assign(e, { retry: true })));
-      let body = "";
-      res.on("data", (d) => { body += d; });
+      res.resume();
       res.on("end", () => {
         if (res.statusCode < 300) return resolve();
         if (res.statusCode === 423) return reject(uploadLimitError());
@@ -85,9 +85,12 @@ function putFile(href, file, onProgress, signal) {
         }
         if (res.statusCode === 507) return reject(new Error("На Яндекс Диске не хватает места"));
         // 5xx (было: 504 с HTML-страницей) — временно, upload повторит; текст страницы в сообщение не тащим
-        reject(Object.assign(new Error(`Диск: загрузка не удалась (${res.statusCode})`), { retry: res.statusCode >= 500 }));
+        reject(Object.assign(new Error(`Диск: загрузка не удалась (${res.statusCode})`), { retry: res.statusCode >= 500 || res.statusCode === 429 }));
       });
     });
+    // После отправки сервер может ещё принимать данные через медленный канал.
+    const idleMs = Math.max(120_000, Math.ceil(size / (128 * 1024)) * 1000 + 60_000);
+    req.setTimeout(idleMs, () => req.destroy(new Error("Яндекс Диск не отвечает при загрузке")));
     req.on("error", (e) => reject(signal?.aborted ? new Error("Отменено") : Object.assign(e, { retry: true })));
     let sent = 0;
     const stream = createReadStream(file, { highWaterMark: 64 * 1024 });
@@ -110,6 +113,8 @@ function putFile(href, file, onProgress, signal) {
 
 /** Загружает файл в папку приложения, возвращает путь на Диске (app:/...). */
 export async function upload(token, file, onProgress, signal) {
+  signal?.throwIfAborted();
+  const { size } = await stat(file);
   const diskPath = `app:/${Date.now()}-${randomUUID()}-${path.basename(file).replace(/[^\w.-]+/g, "_")}`;
   // обрыв связи или 5xx посреди загрузки (было: 504) — заново, с новой ссылкой; отказы по сути (лимит, место,
   // размер) — сразу
@@ -117,7 +122,7 @@ export async function upload(token, file, onProgress, signal) {
     const { href } = await api(token, "GET", "/resources/upload", { path: diskPath, overwrite: "true" }, signal,
       UPLOAD_LINK_HEADERS);
     try {
-      await putFile(href, file, onProgress, signal);
+      await putFile(href, file, size, onProgress, signal);
       return diskPath;
     } catch (e) {
       if (signal?.aborted || !e.retry || attempt >= RETRY_DELAYS.length) throw e;
@@ -154,7 +159,12 @@ export async function freeSpace(token, signal) {
 export async function listAppFolder(token) {
   try {
     const data = await api(token, "GET", "/resources", { path: "app:/", limit: "200", fields: "_embedded.items.path" });
-    return (data._embedded?.items ?? []).map((i) => i.path);
+    // В этой папке могут быть и пользовательские файлы. Убираем только наши копии.
+    // Диск может вернуть полный путь disk:/… — приводим к тому же app:/…, что хранится в очереди.
+    return (data._embedded?.items ?? [])
+      .map(i => path.posix.basename(i.path ?? ""))
+      .filter(name => /^\d{13}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-light\.mp4$/i.test(name))
+      .map(name => `app:/${name}`);
   } catch {
     return []; // папки ещё нет — значит, и убирать нечего
   }

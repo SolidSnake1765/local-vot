@@ -2,7 +2,9 @@
 // закрытие доступа, удаление. Право программы — drive.file: она видит только свои файлы. Копии лежат в папке
 // «Local VOT — копии для перевода»; свои файлы программа узнаёт по пометке appProperties (localvot).
 // Путь копии в задании — «gdrive:<id файла>» (так main.js отличает её от копии на Яндекс Диске).
-import { createReadStream, statSync } from "node:fs";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { requestSignal } from "./request.js";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
@@ -37,17 +39,17 @@ function driveError(status, data, text) {
 async function api(token, method, url, { body, signal, ok404 = false } = {}) {
   // Google иногда отвечает 500/503 и «слишком часто» (429, 403 rateLimit) — повторяем; остальное — сразу
   for (let attempt = 0; ; attempt++) {
-    let res;
+    let res, text;
     try {
-      res = await fetch(url, { method, signal, headers: { Authorization: `Bearer ${token}`,
+      res = await fetch(url, { method, signal: requestSignal(signal), headers: { Authorization: `Bearer ${token}`,
         ...(body ? { "Content-Type": "application/json; charset=UTF-8" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+      text = await res.text();
     } catch (e) {
       if (signal?.aborted || attempt >= RETRY_DELAYS.length) throw e;
       log.warn("Google Диск", `${method}: сбой сети, повтор ${attempt + 1}`, e);
       await sleep(RETRY_DELAYS[attempt], signal);
       continue;
     }
-    const text = await res.text();
     let data = {};
     try { data = text ? JSON.parse(text) : {}; } catch { /* не JSON */ }
     if (res.ok || (ok404 && res.status === 404)) return data;
@@ -72,24 +74,27 @@ let folderPending = null; // идущий поиск — общий для вс�
 /** Забыть папку (проверки; после смены аккаунта она найдётся заново и так). */
 export function resetFolderCache() {
   folderCache = null;
+  folderPending = null;
 }
 
 async function folder(token) {
   if (folderCache && Date.now() - folderCache.at < FOLDER_TTL) return folderCache.id;
-  folderPending ??= (async () => {
+  if (folderPending) return folderPending;
+  const pending = (async () => {
     const found = await api(token, "GET", `${API}/files?q=${q("appProperties has { key='localvot' and value='folder' } and trashed=false")}`
       + "&fields=files(id)&pageSize=1&spaces=drive");
     const id = found.files?.[0]?.id ?? (await api(token, "POST", `${API}/files?fields=id`,
       { body: { name: FOLDER_NAME, mimeType: FOLDER_MIME, appProperties: { localvot: "folder" } } })).id;
-    folderCache = { id, at: Date.now() };
+    if (!id) throw new Error("Google Диск не сообщил номер папки");
+    if (folderPending === pending) folderCache = { id, at: Date.now() };
     return id;
-  })().finally(() => { folderPending = null; });
-  return folderPending;
+  })().finally(() => { if (folderPending === pending) folderPending = null; });
+  folderPending = pending;
+  return pending;
 }
 
 /** Отправляет файл в начатую загрузку (сессию) с отслеживанием прогресса; вернёт id файла. */
-function putFile(session, file, onProgress, signal) {
-  const size = statSync(file).size;
+function putFile(session, file, size, onProgress, signal) {
   return new Promise((resolve, reject) => {
     // Google даёт адрес https; http — только у подставного сервера в проверках (tests/gdrive.test.mjs)
     const req = (session.startsWith("http:") ? http : https).request(session, { method: "PUT", headers: { "Content-Length": size, "Content-Type": "video/mp4" }, signal }, (res) => {
@@ -103,6 +108,7 @@ function putFile(session, file, onProgress, signal) {
         reject(driveError(res.statusCode, data, body));
       });
     });
+    req.setTimeout(120_000, () => req.destroy(new Error("Google Диск не отвечает при загрузке")));
     req.on("error", (e) => reject(signal?.aborted ? new Error("Отменено") : Object.assign(e, { retry: true })));
     let sent = 0;
     const stream = createReadStream(file, { highWaterMark: 64 * 1024 });
@@ -123,14 +129,15 @@ function putFile(session, file, onProgress, signal) {
 
 /** Загружает файл в папку копий, возвращает «gdrive:<id>». */
 export async function upload(token, file, onProgress, signal) {
+  signal?.throwIfAborted();
   let parent = await folder(token);
   signal?.throwIfAborted();
-  const size = statSync(file).size;
+  const { size } = await stat(file);
   let refound = false;
   // обрыв связи или 5xx посреди загрузки — заново, с новой сессией; нехватка места — сразу
   for (let attempt = 0; ; attempt++) {
     try {
-      const res = await fetch(`${UPLOAD}?uploadType=resumable&fields=id`, { method: "POST", signal, headers: {
+      const res = await fetch(`${UPLOAD}?uploadType=resumable&fields=id`, { method: "POST", signal: requestSignal(signal), headers: {
         Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=UTF-8",
         "X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": String(size),
       }, body: JSON.stringify({ name: `${Date.now()}-${path.basename(file)}`, mimeType: "video/mp4", parents: [parent],
@@ -141,7 +148,7 @@ export async function upload(token, file, onProgress, signal) {
         try { data = JSON.parse(text); } catch { /* не JSON */ }
         throw driveError(res.status, data, text);
       }
-      return PREFIX + await putFile(res.headers.get("location"), file, onProgress, signal);
+      return PREFIX + await putFile(res.headers.get("location"), file, size, onProgress, signal);
     } catch (e) {
       if (signal?.aborted) throw new Error("Отменено");
       // запомненной папки больше нет (удалили, другой аккаунт) — найти или создать заново, один раз
@@ -152,7 +159,7 @@ export async function upload(token, file, onProgress, signal) {
         attempt--;
         continue;
       }
-      if (!(e.retry || e instanceof TypeError) || attempt >= RETRY_DELAYS.length) throw e;
+      if (!(e.retry || e.name === "TimeoutError" || e instanceof TypeError) || attempt >= RETRY_DELAYS.length) throw e;
       log.warn("Google Диск", `загрузка: ${e.message}, повтор ${attempt + 1}`);
       await sleep(RETRY_DELAYS[attempt], signal);
     }

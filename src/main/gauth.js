@@ -5,6 +5,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import http from "node:http";
 import { getGoogleCredentials } from "./config.js";
+import { requestSignal } from "./request.js";
 import { tokenStore } from "./secret.js";
 
 export const SCOPE = "https://www.googleapis.com/auth/drive.file";
@@ -18,7 +19,7 @@ const page = (title, text) => `<!doctype html><meta charset="utf-8"><title>Local
 <div style="text-align:center"><h2>${title}</h2><p>${text}</p></div>`;
 
 async function postForm(params, signal) {
-  const res = await fetch(TOKEN_URL, { method: "POST", body: new URLSearchParams(params), signal });
+  const res = await fetch(TOKEN_URL, { method: "POST", body: new URLSearchParams(params), signal: requestSignal(signal) });
   let data = {};
   try { data = await res.json(); } catch { /* не JSON */ }
   return { ok: res.ok, data };
@@ -40,10 +41,13 @@ export async function login(ui, signal) {
   });
   const redirect = `http://127.0.0.1:${server.address().port}`;
   try {
+    let timer, onAbort;
     const code = await new Promise((resolve, reject) => {
       const fail = (e) => reject(e);
-      const timer = setTimeout(() => fail(new Error("Вход не завершён за 10 минут — начните заново")), LOGIN_TIMEOUT);
-      signal?.addEventListener("abort", () => fail(new Error("Вход отменён")), { once: true });
+      timer = setTimeout(() => fail(new Error("Вход не завершён за 10 минут — начните заново")), LOGIN_TIMEOUT);
+      onAbort = () => fail(new Error("Вход отменён"));
+      if (signal?.aborted) return onAbort();
+      signal?.addEventListener("abort", onAbort, { once: true });
       server.on("request", (req, res) => {
         const q = new URL(req.url, redirect).searchParams;
         // чужие запросы (значок вкладки и т. п.) — мимо
@@ -54,7 +58,6 @@ export async function login(ui, signal) {
         const error = q.get("error");
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(error ? page("Вход не выполнен", "Вернитесь в Local VOT.") : page("Вход выполнен", "Окно можно закрыть и вернуться в Local VOT."));
-        clearTimeout(timer);
         if (error) fail(new Error(error === "access_denied" ? "Вход отменён в браузере" : `Google: ${error}`));
         else resolve(q.get("code"));
       });
@@ -64,6 +67,9 @@ export async function login(ui, signal) {
         access_type: "offline", // ключ для обновления — чтобы не входить каждый час
         prompt: "consent",      // иначе при повторном входе Google не выдаёт ключ для обновления
       })}`);
+    }).finally(() => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
     });
     const tok = await postForm({ client_id: id, client_secret: secret, code, code_verifier: verifier,
       grant_type: "authorization_code", redirect_uri: redirect }, signal)
@@ -73,6 +79,7 @@ export async function login(ui, signal) {
     if (!String(tok.data.scope ?? "").split(" ").includes(SCOPE)) {
       throw new Error("Google не дал доступ к Диску: на странице входа отметьте галочку доступа к файлам Google Диска и войдите снова.");
     }
+    if (signal?.aborted) throw new Error("Вход отменён");
     store.save({ ...tok.data, obtained_at: Date.now() });
   } finally {
     server.close();
@@ -108,7 +115,7 @@ export async function getToken() {
 /** Имя (почта) и место на Google Диске — заодно проверка, что вход рабочий; null — вход устарел. */
 export async function getAccount(token) {
   const res = await fetch("https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress),storageQuota(limit,usage)",
-    { headers: { Authorization: `Bearer ${token}` } });
+    { signal: requestSignal(null, 15_000), headers: { Authorization: `Bearer ${token}` } });
   if (res.status === 401) return null;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error?.message ?? `Google Диск ответил ${res.status}`);
@@ -125,7 +132,7 @@ export async function logout() {
   const token = store.load();
   store.clear();
   if (token?.refresh_token || token?.access_token) {
-    await fetch("https://oauth2.googleapis.com/revoke", { method: "POST",
+    await fetch("https://oauth2.googleapis.com/revoke", { method: "POST", signal: requestSignal(null, 15_000),
       body: new URLSearchParams({ token: token.refresh_token ?? token.access_token }) }).catch(() => {});
   }
 }

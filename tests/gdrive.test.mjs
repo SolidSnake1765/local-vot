@@ -33,6 +33,7 @@ before(async () => {
     seen.push({ url: String(url), method: opts.method ?? "GET", headers: opts.headers ?? {}, body: opts.body ? JSON.parse(opts.body) : null });
     const next = script.shift();
     if (!next) throw new Error(`лишний запрос: ${opts.method ?? "GET"} ${url}`);
+    if (next.bodyError) return { text: async () => { throw new TypeError("разрыв при чтении"); } };
     if (next.network) throw new TypeError("fetch failed");
     const headers = next.session ? { location: `${base}/upload/${next.session}` } : {};
     return new Response(next.body === undefined ? "" : JSON.stringify(next.body), { status: next.status ?? 200, headers });
@@ -136,4 +137,16 @@ test("удаление: насовсем — DELETE, иначе — в Корз�
   assert.deepEqual(seen.slice(0, 2).map((s) => [s.method, s.body]), [["DELETE", null], ["PATCH", { trashed: true }]]);
   assert.deepEqual(await g.listAppFolder("tok"), ["gdrive:A", "gdrive:B"]);
   assert.match(decodeURIComponent(seen[2].url), /value='copy'/);
+});
+
+test("Google Диск повторяет запрос при обрыве ответа", async () => {
+  script = [{ bodyError: true }, { body: { storageQuota: { limit: 10, usage: 2 } } }];
+  assert.equal(await g.freeSpace("test"), 8);
+  assert.equal(seen.length, 2);
+});
+
+test("Google Диск не загружает файл без подтверждённой папки", async () => {
+  script = [{ body: { files: [] } }, { body: {} }];
+  await assert.rejects(g.upload("test", FILE), /номер папки/);
+  assert.equal(seen.length, 2);
 });

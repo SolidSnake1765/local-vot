@@ -14,6 +14,7 @@ before(() => {
     calls++;
     const next = script.shift();
     if (!next) throw new Error("лишний запрос");
+    if (next.bodyError) return { text: async () => { throw new TypeError("разрыв при чтении"); } };
     if (next.network) throw new TypeError("fetch failed");
     return new Response(next.body ?? "", { headers: next.headers, status: next.status ?? 200 });
   };
@@ -23,7 +24,7 @@ after(() => {
   globalThis.setTimeout = realTimeout;
 });
 const answers = (list) => { script = [...list]; calls = 0; };
-const { freeSpace, publish, upload } = await import("../src/main/yadisk.js");
+const { freeSpace, listAppFolder, publish, upload } = await import("../src/main/yadisk.js");
 const { download, nextPoll } = await import("../src/main/vot.js");
 const FILE = fileURLToPath(new URL("../package.json", import.meta.url));
 
@@ -101,4 +102,17 @@ test("перевод: процент по длине файла, повтор п
   assert.equal(updates.at(-1)[1], -1);
   assert.doesNotMatch(updates.at(-1)[0], /%/);
   await assert.rejects(download("https://example/voice.mp3", AbortSignal.abort()), /Отменено/);
+});
+
+test("Диск повторяет запрос при 429 и при обрыве ответа", async () => {
+  answers([{ status: 429 }, { bodyError: true }, { body: '{"total_space":10,"used_space":4}' }]);
+  assert.equal(await freeSpace("test"), 6);
+  assert.equal(calls, 3);
+});
+
+test("Уборка видит только служебные копии Диска в том же формате, что и очередь", async () => {
+  const name = "1780000000000-01234567-aaaa-4bbb-8ccc-123456789abc-light.mp4";
+  const items = ["app:/file.mp4", "app:/light.mp4", `disk:/Приложения/Local VOT/${name}`].map(path => ({ path }));
+  answers([{ body: JSON.stringify({ _embedded: { items } }) }]);
+  assert.deepEqual(await listAppFolder("test"), [`app:/${name}`]);
 });

@@ -3,6 +3,7 @@
 // Токен хранится в папке данных приложения, зашифрованный средствами Windows (secret.js).
 import { hostname } from "node:os";
 import { getCredentials } from "./config.js";
+import { requestSignal } from "./request.js";
 import { tokenStore } from "./secret.js";
 
 const OAUTH = "https://oauth.yandex.ru";
@@ -20,7 +21,7 @@ async function postForm(url, params, signal) {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(params),
-    signal,
+    signal: requestSignal(signal),
   });
   return { status: res.status, data: await res.json() };
 }
@@ -38,6 +39,7 @@ export async function login(ui, signal) {
   }, signal);
   if (code.status !== 200) throw new Error(`Яндекс не выдал код: ${code.data.error_description ?? code.data.error}`);
   const { device_code, user_code, verification_url, interval = 5, expires_in = 300 } = code.data;
+  if (signal?.aborted) throw new Error("Вход отменён");
   ui.showCode({ userCode: user_code, url: verification_url, expiresIn: expires_in });
 
   const deadline = Date.now() + expires_in * 1000;
@@ -47,6 +49,7 @@ export async function login(ui, signal) {
       grant_type: "device_code", code: device_code, client_id: id, client_secret: secret,
     }, signal);
     if (tok.status === 200) {
+      if (signal?.aborted) throw new Error("Вход отменён");
       store.save({ ...tok.data, obtained_at: Date.now() });
       return;
     }
@@ -63,7 +66,8 @@ async function refresh(token) {
     grant_type: "refresh_token", refresh_token: token.refresh_token, client_id: id, client_secret: secret,
   });
   if (tok.status !== 200) return null;
-  const fresh = { ...tok.data, obtained_at: Date.now() };
+  if (store.load() !== token) return null;
+  const fresh = { ...tok.data, refresh_token: tok.data.refresh_token ?? token.refresh_token, obtained_at: Date.now() };
   store.save(fresh);
   return fresh;
 }
@@ -84,7 +88,7 @@ export async function getToken() {
 
 /** Имя пользователя и место на Диске — заодно проверка, что токен рабочий. */
 export async function getAccount(token) {
-  const res = await fetch("https://cloud-api.yandex.net/v1/disk/", { headers: { Authorization: `OAuth ${token}` } });
+  const res = await fetch("https://cloud-api.yandex.net/v1/disk/", { signal: requestSignal(null, 15_000), headers: { Authorization: `OAuth ${token}` } });
   const disk = await res.json();
   if (res.status === 401) return null;
   if (!res.ok) throw new Error(disk.message ?? `Диск ответил ${res.status}`);

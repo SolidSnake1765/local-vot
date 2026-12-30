@@ -781,6 +781,8 @@ function removeTranslationCache(job) {
   rm(profilePath(job.id), { force: true }).catch(() => {});
 }
 
+// При очистке длинного списка не открываем сотни соединений одновременно.
+const cleanupSlots = limiter(8);
 /** permanently — мимо Корзины Диска независимо от настройки (Корзина тоже занимает место на Диске). */
 async function removeDiskCopy(job, { permanently = null } = {}) {
   if (!job.diskPath) return;
@@ -790,8 +792,13 @@ async function removeDiskCopy(job, { permanently = null } = {}) {
   const token = await cloud.auth.getToken().catch(() => null);
   if (!token) return;
   const { deletePermanently } = loadSettings();
-  await cloud.api.unpublish(token, diskPath).catch(() => {});
-  await cloud.api.remove(token, diskPath, { permanently: permanently ?? deletePermanently }).catch(() => {});
+  const release = await cleanupSlots.acquire();
+  try {
+    await cloud.api.unpublish(token, diskPath).catch(() => {});
+    await cloud.api.remove(token, diskPath, { permanently: permanently ?? deletePermanently }).catch(() => {});
+  } finally {
+    release();
+  }
 }
 
 /**
@@ -886,6 +893,7 @@ ipcMain.handle("cloud:login", async (_e, id) => {
   };
   try {
     await cloud.auth.login(ui, current.controller.signal);
+    cloud.api.resetFolderCache?.();
     purgeLeftovers(cloud);
     log.info("вход", `вход в ${cloud.who} выполнен`);
     return { ok: true };
@@ -907,7 +915,9 @@ ipcMain.handle("cloud:logout", async (_e, id) => {
   if (running.size) await Promise.race([Promise.all(running.values()), wait(20_000)]);
   const own = [...jobs.values()].filter((j) => j.diskPath && cloudOf(j.diskPath) === cloud);
   await Promise.race([Promise.all(own.map((j) => removeDiskCopy(j))), wait(20_000)]);
+  cloud.api.resetFolderCache?.();
   await cloud.auth.logout();
+  schedulePersist();
 });
 // страница для кода входа — только та, что программа сама показала (адрес приходит из интерфейса)
 ipcMain.handle("cloud:openCodePage", () => { if (login?.codeUrl) shell.openExternal(login.codeUrl); });
