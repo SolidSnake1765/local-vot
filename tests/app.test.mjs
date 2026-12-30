@@ -219,7 +219,7 @@ test("облако: Google Диск без входов — кнопка в ша
   assert.equal(JSON.parse(readFileSync(path.join(dir, "profile", "settings.json"), "utf8")).storage, "yandex", "выбор сохранился");
 });
 
-test("200 карточек, 90 смен лимита, выбор языка во время запуска очереди", { skip, timeout: 90000 }, async () => {
+test("200 карточек, 90 смен лимита, язык и оформление во время запуска очереди", { skip, timeout: 90000 }, async () => {
   const dir = path.join(base, "large");
   const profile = path.join(dir, "profile");
   mkdirSync(profile, { recursive: true });
@@ -237,13 +237,16 @@ test("200 карточек, 90 смен лимита, выбор языка во
       const jobs = byId("parallelJobs");
       const lang = document.querySelector(".job-lang");
       change(lang, "ko");
+      change(byId("season"), "winter");
+      const winter = document.body.classList.contains("winter") && byId("snow").childElementCount === 16;
+      change(byId("season"), "off");
       await window.api.startAll();
       for (let i = 0; i < 90; i++) change(jobs, String((i % 15) + 1));
       const saved = await window.api.getSettings();
       return [jobs.options.length, saved.parallelJobs, byId("settingsLang").disabled, byId("settingsLang").value,
-        lang.value, document.querySelector(".job-lively").checked];
+        lang.value, document.querySelector(".job-lively").checked, winter, byId("snow").hidden];
     })()`);
-    assert.deepEqual(state, [15, 15, false, "ja", "ko", true]);
+    assert.deepEqual(state, [15, 15, false, "ja", "ko", true, true, true]);
     assert.ok(await app.waitFor('document.querySelectorAll(\'.job[data-state="error"]\').length === 200'));
     assert.ok(await app.close());
     assert.equal(JSON.parse(readFileSync(path.join(profile, "settings.json"), "utf8")).parallelJobs, 15);

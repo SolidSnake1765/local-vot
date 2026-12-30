@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <div id="snow" aria-hidden="true" hidden></div>
   <header class="topbar">
     <div class="brand">
       <img src="../../assets/icon.svg" alt="" class="logo">
@@ -148,6 +149,15 @@
       <p class="note tight">Только на этот раз — после перезапуска программы галочка снята. Перед выключением —
         минута, чтобы передумать.</p>
 
+      <label class="select">
+        <span>Сезонное оформление</span>
+        <select id="season" data-setting="season">
+          <option value="auto">По календарю</option>
+          <option value="winter">Новый год</option>
+          <option value="off">Выключено</option>
+        </select>
+      </label>
+      <p class="note tight">По календарю снег и гирлянды появляются с 1 декабря по 30 января включительно.</p>
       <h2>Звук</h2>
       <p class="note top">Для новых видео. Звук готового видео настраивается в его карточке — рядом с прослушиванием.</p>
       <label class="select">

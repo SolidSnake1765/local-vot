@@ -1,4 +1,5 @@
 // Интерфейс: перетаскивание видео, вход в Яндекс, очередь заданий, настройки.
+import { seasonalDecor } from "./season.js";
 const api = window.api;
 // ошибки интерфейса — в журнал программы (иначе их никто не увидит)
 window.addEventListener("error", (e) => api.logError(`${e.message} (${e.filename?.split("/").pop()}:${e.lineno})${e.error?.stack ? "\n" + e.error.stack : ""}`));
@@ -943,6 +944,7 @@ $("dzFormats").textContent = info.videoExt.map((e) => e.toUpperCase()).join(", "
 CLOUDS = await api.clouds();
 buildCloudCards();
 await initSettings();
+seasonalDecor($("season"));
 storage = cloudInfo(storage).id; // облака из настроек больше нет — первое
 await refreshAccount();
 // список прошлого запуска (настройка «Сохранять список видео между запусками»): карточки с шагами,
