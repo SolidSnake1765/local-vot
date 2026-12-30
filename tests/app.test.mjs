@@ -77,7 +77,7 @@ async function launch(dir, port, env = {}) {
 const cardsJs = `[...document.querySelectorAll(".job")].map((n) => ({ id: n.dataset.id, state: n.dataset.state,
   steps: [...n.querySelectorAll(".step")].map((s) => s.className.replace("step", "").trim() + ":" + s.querySelector(".step-detail").textContent),
   error: n.querySelector(".job-error").hidden ? "" : n.querySelector(".job-error").textContent,
-  outputs: n.querySelectorAll(".output").length, preview: !n.querySelector(".preview").hidden }))`;
+  outputs: n.querySelectorAll(".output").length, preview: n.querySelector(".preview")?.hidden === false }))`;
 
 test("список видео между запусками: восстановление, продолжение, сохранение при закрытии", { skip, timeout: 120_000 }, async () => {
   const dir = path.join(base, "restore");
@@ -115,6 +115,14 @@ test("список видео между запусками: восстанов�
     assert.deepEqual(cards.map((c) => c.id), [id(3), id(1), id(4), id(2)], "порядок");
     const [idle, done, resumed, failed] = cards;
     assert.equal(idle.state, "idle");
+    assert.equal(await app.evaluate('document.querySelectorAll(".job audio").length'), 1);
+    assert.ok(await app.evaluate(`(async () => {
+      const input = document.querySelector('[data-setting="saveAudio"]');
+      const el = document.querySelector('.job .save-opt[data-key="saveAudio"]');
+      for (let i = 0; i < 9; i++) input.click();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      return el.classList.contains("on") === input.checked;
+    })()`));
     assert.equal(await app.evaluate('getComputedStyle(document.getElementById("parallelJobs")).appearance'), "base-select");
     assert.equal(done.state, "done");
     assert.deepEqual([done.outputs, done.preview], [1, true], "готовое — с файлом и прослушиванием");
@@ -263,6 +271,7 @@ test("200 карточек, 90 смен лимита, язык и оформле
       const byId = (id) => document.getElementById(id);
       const change = (el, v) => { el.value = v; el.dispatchEvent(new Event("change")); };
       const jobs = byId("parallelJobs");
+      if (document.querySelector(".job audio")) throw new Error("Плеер создан без перевода");
       const disk = byId("diskJobs");
       const lang = document.querySelector(".job-lang");
       change(lang, "ko");

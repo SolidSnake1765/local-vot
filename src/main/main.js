@@ -99,6 +99,7 @@ function progressSender(id) {
 }
 
 function enqueue(job, mode = "translate", replace = false) {
+  previewControllers.get(job.id)?.abort();
   job.controller = new AbortController();
   job.mode = mode;
   job.replace = replace;
@@ -726,7 +727,7 @@ ipcMain.handle("jobs:setSave", (_e, id, patch) => {
 // кусок звука с текущими настройками; повторный запрос для того же видео отменяет предыдущий
 ipcMain.handle("jobs:preview", async (_e, id, start) => {
   const job = jobs.get(id);
-  if (!job?.translation?.analysis) return { ok: false, error: "Готового перевода нет" };
+  if (!job?.translation?.analysis || ["queued", "running"].includes(job.state)) return { ok: false, error: "Готового перевода нет" };
   previewControllers.get(id)?.abort();
   const controller = new AbortController();
   previewControllers.set(id, controller);
@@ -777,6 +778,7 @@ async function removeDiskCopy(job, { permanently = null } = {}) {
  */
 async function shutdown() {
   shuttingDown = true;
+  for (const controller of previewControllers.values()) controller.abort();
   shutdownAfter = false;
   clearTimeout(shutdownTimer);
   shutdownTimer = null;
@@ -947,7 +949,7 @@ function cancelJob(job, why) {
     queue.splice(i, 1);
     // ещё не начатое видео снова просто ждёт «Старт»; начатое раньше — «Отменено» со своими кнопками
     job.state = neverRan(job) ? "idle" : "cancelled";
-    send("job:update", { id: job.id, state: job.state, reset: job.state === "idle" });
+    send("job:update", { id: job.id, state: job.state, reset: job.state === "idle", preview: previewInfo(job) });
   }
 }
 ipcMain.handle("jobs:cancel", (_e, id) => {
@@ -957,13 +959,13 @@ ipcMain.handle("jobs:cancel", (_e, id) => {
 });
 // «Отменить все»: сначала очередь (иначе освободившиеся места тут же займут следующие видео), потом идущие
 ipcMain.handle("jobs:cancelAll", () => {
-  const all = [...jobs.values()];
+  shutdownAfter = false;
   for (const job of queue.splice(0)) {
     job.controller.abort();
     job.state = neverRan(job) ? "idle" : "cancelled";
-    send("job:update", { id: job.id, state: job.state, reset: job.state === "idle" });
+    send("job:update", { id: job.id, state: job.state, reset: job.state === "idle", preview: previewInfo(job) });
   }
-  for (const job of all.filter((j) => j.state === "running")) cancelJob(job, "отменить все");
+  for (const id of running.keys()) cancelJob(jobs.get(id), "отменить все");
   resetEmptyQueue();
 });
 ipcMain.handle("app:testNotification", () =>
@@ -1069,18 +1071,20 @@ ipcMain.handle("jobs:showSource", (_e, id) => {
 // Делает её скрытый помощник в отдельном процессе (thumbs.js): Windows занимает поток, пока читает видео,
 // и в самой программе окно стояло бы — на жёстком диске секундами на каждое видео.
 // Не умеет (нет кодека, например HEVC без расширения) — кадр через ffmpeg. Не больше двух сразу, чтобы
-// добавление папки из десятков видео не нагружало компьютер. Готовые храним, пока видео в списке.
+// добавление папки из десятков видео не нагружало компьютер. Готовые хранит окно.
 const thumbs = new Map(); // id → промис data:-адреса картинки (или null)
 const thumbTurn = limiter(2);
 
 async function makeThumb(job) {
   const release = await thumbTurn.acquire();
   try {
-    if (!jobs.has(job.id)) return null; // пока ждало очереди, видео убрали из списка
+    if (shuttingDown || !jobs.has(job.id)) return null; // пока ждало очереди, видео убрали из списка
     const file = path.normalize(job.file); // Windows нужен путь с обратными слэшами
     const url = await windowsThumb(file);
+    if (shuttingDown || !jobs.has(job.id)) return null;
     if (url) return url;
     const { duration } = await probe(file, undefined, 20_000).catch(() => ({ duration: 0 }));
+    if (shuttingDown || !jobs.has(job.id)) return null;
     const jpeg = await grabFrame(file, duration);
     return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
   } catch (e) {
@@ -1093,7 +1097,8 @@ async function makeThumb(job) {
 ipcMain.handle("jobs:thumb", (_e, id) => {
   const job = jobs.get(id);
   if (!job) return null;
-  if (!thumbs.has(id)) thumbs.set(id, makeThumb(job));
+  // Готовая картинка уже хранится в окне. В главном процессе объединяем только одновременные запросы.
+  if (!thumbs.has(id)) thumbs.set(id, makeThumb(job).finally(() => thumbs.delete(id)));
   return thumbs.get(id);
 });
 // клик по миниатюре — открыть видео в плеере по умолчанию (только видео из списка, по id)

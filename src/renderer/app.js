@@ -60,8 +60,13 @@ function renderAccount(el, acc) {
   el.append(meter);
 }
 
+let accountVersion = 0;
+let accountReady;
 async function refreshAccount() {
-  accounts = await api.cloudStatus();
+  const version = ++accountVersion;
+  const snapshot = await api.cloudStatus();
+  if (version !== accountVersion) return;
+  accounts = snapshot;
   renderCloud();
 }
 
@@ -170,6 +175,7 @@ async function logoutFrom(btn, cloud) {
       buttons: [{ label: "Выйти", value: true, kind: "danger" }, { label: "Не выходить", value: null, kind: "ghost" }],
     });
     if (!ok) return;
+    $("shutdownAfter").checked = false;
     await api.cancelAll();
   }
   btn.disabled = true;
@@ -231,6 +237,7 @@ $("loginCancel").onclick = () => {
 // ---------- добавление видео ----------
 export async function addFiles(paths) {
   if (!paths.length) return;
+  await accountReady;
   if (!loggedIn) {
     // Даже до входа можно найти уже добавленный файл в сохранённой очереди.
     const known = new Map([...cards.values()].map(c => [c.file.toLowerCase(), c.id]));
@@ -248,10 +255,10 @@ export async function addFiles(paths) {
   // новые видео встают в конец списка — показываем их, чтобы не искать
   const fresh = added.map((j) => cards.get(j.id)?.node).filter(Boolean);
   fresh[0]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  for (const node of fresh) {
-    node.classList.add("fresh");
-    setTimeout(() => node.classList.remove("fresh"), 1800);
-  }
+  for (const node of fresh) node.classList.add("fresh");
+  if (fresh.length) setTimeout(() => {
+    for (const node of fresh) node.classList.remove("fresh");
+  }, 1800);
 }
 
 // Панель остаётся видна даже в середине большой очереди. Ищем по id, а не по позиции после сортировки.
@@ -329,24 +336,30 @@ const visibleThumbs = new IntersectionObserver((entries) => {
   }
 }, { root: document.querySelector(".work"), rootMargin: "600px" });
 
-function createCard(job) {
-  const node = $("jobTpl").content.firstElementChild.cloneNode(true);
-  node.querySelector(".job-name").textContent = job.name;
-  node.querySelector(".job-name").title = job.file;
-  // миниатюра, как в проводнике; клик — открыть видео в плеере
-  const thumb = node.querySelector(".job-thumb");
-  thumb.onclick = () => api.openVideo(job.id);
-  visibleThumbs.observe(node);
-  const steps = {};
-  const ol = node.querySelector(".steps");
+// Одинаковые для всех карточек списки и шаги строим только один раз.
+function prepareCardTemplate() {
+  fillLangSelect($("jobTpl").content.querySelector(".job-lang"));
+  const ol = $("jobTpl").content.querySelector(".steps");
   for (const s of STEPS) {
     const li = document.createElement("li");
     li.className = "step";
     li.innerHTML = '<span class="mark"></span><div><div class="step-title"></div><div class="step-detail"></div><div class="bar" hidden><i></i></div></div>';
     li.querySelector(".step-title").textContent = s.title;
     ol.append(li);
-    steps[s.id] = li;
+    li.dataset.step = s.id;
   }
+}
+
+function createCard(job) {
+  const node = $("jobTpl").content.firstElementChild.cloneNode(true);
+  node.querySelector(".job-name").textContent = job.name;
+  node.querySelector(".job-name").title = job.file;
+  // миниатюра, как в проводнике; клик — открыть видео в плеере
+  const thumb = node.querySelector(".job-thumb");
+  thumb.onclick = () => api.openVideo(card.id);
+  visibleThumbs.observe(node);
+  const steps = {};
+  for (const li of node.querySelector(".steps").children) steps[li.dataset.step] = li;
   node.dataset.id = job.id;
   const card = { id: job.id, file: job.file, node, steps, state: job.state, lively: job.lively, lang: job.lang,
     voiceUsed: job.voiceUsed ?? null, langUsed: job.langUsed ?? null };
@@ -356,81 +369,29 @@ function createCard(job) {
   const langSelect = node.querySelector(".job-lang");
   const note = node.querySelector(".job-note");
   const showNote = (text) => { note.textContent = text; note.hidden = !text; };
-  fillLangSelect(langSelect);
   toggle.checked = Boolean(job.lively);
   langSelect.value = job.lang;
   toggle.onchange = () => {
     card.lively = toggle.checked;
-    api.setJobVoice(job.id, card.lively);
+    api.setJobVoice(card.id, card.lively);
     showNote("");
     refreshActions(card);
   };
   langSelect.onchange = () => {
     card.lang = langSelect.value;
-    api.setJobLang(job.id, card.lang);
+    api.setJobLang(card.id, card.lang);
     showNote("");
     refreshActions(card);
   };
-  node.querySelector(".job-folder").onclick = () => api.showSource(job.id);
+  node.querySelector(".job-folder").onclick = () => api.showSource(card.id);
   setupSave(card, job.save ?? null);
-  node.querySelector(".job-cancel").onclick = () => api.cancelJob(job.id);
-  node.querySelector(".job-start").onclick = () => api.startJob(job.id);
-  node.querySelector(".job-retranslate").onclick = () => api.retranslate(job.id);
-  node.querySelector(".job-remux").onclick = () => api.remux(job.id);
+  node.querySelector(".job-cancel").onclick = () => api.cancelJob(card.id);
+  node.querySelector(".job-start").onclick = () => api.startJob(card.id);
+  node.querySelector(".job-retranslate").onclick = () => api.retranslate(card.id);
+  node.querySelector(".job-remux").onclick = () => api.remux(card.id);
 
-  // предпрослушивание: кусок звука с настройками этого видео, собирается за доли секунды
-  const pos = node.querySelector(".preview-pos");
-  const pTime = node.querySelector(".preview-time");
-  const pPlay = node.querySelector(".preview-play");
-  const pAudio = node.querySelector(".preview-audio");
-  const pStatus = node.querySelector(".preview-status");
-  pos.oninput = () => { pTime.textContent = fmtTime(Number(pos.value)); };
-  let previewReq = 0; // ответ на устаревший запрос (ползунок уже сдвинули ещё раз) не проигрываем
-  const playPreview = async () => {
-    const req = ++previewReq;
-    pStatus.textContent = "Готовим звук…";
-    pPlay.disabled = true;
-    const r = await api.preview(job.id, Number(pos.value));
-    if (req !== previewReq) return;
-    pPlay.disabled = false;
-    if (!r.ok) {
-      pStatus.textContent = r.error;
-      return;
-    }
-    if (card.previewUrl) URL.revokeObjectURL(card.previewUrl);
-    card.previewUrl = URL.createObjectURL(new Blob([r.data], { type: "audio/mp4" }));
-    pAudio.src = card.previewUrl;
-    pAudio.hidden = false;
-    pAudio.play();
-    pStatus.textContent = `${fmtTime(r.start)}–${fmtTime(r.start + 20)} · ${r.note}`;
-  };
-  pPlay.onclick = playPreview;
-
-  // звук этого видео: меняете ползунок — через полсекунды кусок сам звучит заново с того же места
-  const snd = {
-    orig: node.querySelector(".snd-orig"), origVal: node.querySelector(".snd-orig-val"),
-    voice: node.querySelector(".snd-voice"), voiceVal: node.querySelector(".snd-voice-val"),
-    auto: node.querySelector(".snd-auto"), modes: [...node.querySelectorAll(".snd-mode")],
-  };
-  let replayTimer = null;
-  const changeSound = (patch) => {
-    card.sound = { ...card.sound, ...patch };
-    api.setJobSound(job.id, patch);
-    renderSound(card);
-    clearTimeout(replayTimer);
-    replayTimer = setTimeout(playPreview, 450);
-  };
-  snd.orig.oninput = () => { snd.origVal.textContent = `${snd.orig.value} %`; };
-  snd.orig.onchange = () => changeSound({ originalVolume: Number(snd.orig.value) });
-  snd.voice.oninput = () => { snd.voiceVal.textContent = `${Math.round(snd.voice.value * 100)} %`; };
-  snd.voice.onchange = () => changeSound({ voiceGain: Number(snd.voice.value) });
-  snd.auto.onchange = () => changeSound({ autoLevel: snd.auto.checked });
-  for (const b of snd.modes) {
-    b.onclick = () => { if (card.sound?.mixMode !== b.dataset.mode) changeSound({ mixMode: b.dataset.mode }); };
-  }
-  node.querySelector(".snd-save").onclick = () => api.remux(job.id);
   const remove = async () => {
-    if (await api.removeJob(job.id)) dropCard(card);
+    if (await api.removeJob(card.id)) dropCard(card);
   };
   node.querySelector(".job-remove").onclick = remove;
   node.querySelector(".job-drop").onclick = remove;
@@ -439,7 +400,11 @@ function createCard(job) {
   $("emptyHint").hidden = true;
   $("jobs").append(node);
   cards.set(job.id, card);
-  setState(card, job.state);
+  for (const [step, st] of Object.entries(job.steps ?? {})) {
+    updateStep(card, { step, state: st.state ?? undefined, detail: st.detail, title: st.title });
+  }
+  applyUpdate(card, { state: job.state, outputs: job.outputs, outputBytes: job.outputBytes,
+    hasTranslation: job.hasTranslation, preview: job.preview, error: job.state === "error" ? job.error : "" });
   for (const u of early.get(job.id) ?? []) applyUpdate(card, u);
   early.delete(job.id);
 }
@@ -460,20 +425,94 @@ function setState(card, state) {
   if (state === "running") card.node.querySelector(".job-note").hidden = true;
   lockSave(card);
   // пока видео переводится или пересобирается заново, слушать нечего — прячем
-  if (active) {
-    card.node.querySelector(".preview").hidden = true;
-    card.node.querySelector(".preview-audio").pause();
-  }
+  if (active && card.preview) card.stopPreview();
   refreshActions(card);
+}
+
+// Плеер, ползунки и обработчики нужны только после получения звука.
+function createPreview(card) {
+  const { node } = card;
+  const box = $("previewTpl").content.firstElementChild.cloneNode(true);
+  node.querySelector(".job-actions").before(box);
+  card.preview = box;
+  // предпрослушивание: кусок звука с настройками этого видео, собирается за доли секунды
+  const pos = node.querySelector(".preview-pos");
+  const pTime = node.querySelector(".preview-time");
+  const pPlay = node.querySelector(".preview-play");
+  const pAudio = node.querySelector(".preview-audio");
+  const pStatus = node.querySelector(".preview-status");
+  pos.oninput = () => { pTime.textContent = fmtTime(Number(pos.value)); };
+  let previewReq = 0; // ответ на устаревший запрос (ползунок уже сдвинули ещё раз) не проигрываем
+  const playPreview = async () => {
+    clearTimeout(replayTimer);
+    if (!node.isConnected || box.hidden) return;
+    const req = ++previewReq;
+    pStatus.textContent = "Готовим звук…";
+    pPlay.disabled = true;
+    const r = await api.preview(card.id, Number(pos.value)).catch(() => ({ error: "Не удалось подготовить звук" }));
+    if (req !== previewReq) return;
+    pPlay.disabled = false;
+    if (!r.ok) {
+      pStatus.textContent = r.error;
+      return;
+    }
+    if (card.previewUrl) URL.revokeObjectURL(card.previewUrl);
+    card.previewUrl = URL.createObjectURL(new Blob([r.data], { type: "audio/mp4" }));
+    pAudio.src = card.previewUrl;
+    pAudio.hidden = false;
+    pAudio.play().catch(() => { if (req === previewReq) pStatus.textContent = "Нажмите кнопку воспроизведения"; });
+    pStatus.textContent = `${fmtTime(r.start)}–${fmtTime(r.start + 20)} · ${r.note}`;
+  };
+  pPlay.onclick = playPreview;
+
+  // звук этого видео: меняете ползунок — через полсекунды кусок сам звучит заново с того же места
+  const snd = {
+    orig: node.querySelector(".snd-orig"), origVal: node.querySelector(".snd-orig-val"),
+    voice: node.querySelector(".snd-voice"), voiceVal: node.querySelector(".snd-voice-val"),
+    auto: node.querySelector(".snd-auto"), modes: [...node.querySelectorAll(".snd-mode")],
+  };
+  let replayTimer = null;
+  const changeSound = (patch) => {
+    card.sound = { ...card.sound, ...patch };
+    previewReq++;
+    api.setJobSound(card.id, patch);
+    renderSound(card);
+    clearTimeout(replayTimer);
+    replayTimer = setTimeout(playPreview, 450);
+  };
+  snd.orig.oninput = () => { snd.origVal.textContent = `${snd.orig.value} %`; };
+  snd.orig.onchange = () => changeSound({ originalVolume: Number(snd.orig.value) });
+  snd.voice.oninput = () => { snd.voiceVal.textContent = `${Math.round(snd.voice.value * 100)} %`; };
+  snd.voice.onchange = () => changeSound({ voiceGain: Number(snd.voice.value) });
+  snd.auto.onchange = () => changeSound({ autoLevel: snd.auto.checked });
+  for (const b of snd.modes) {
+    b.onclick = () => { if (card.sound?.mixMode !== b.dataset.mode) changeSound({ mixMode: b.dataset.mode }); };
+  }
+  node.querySelector(".snd-save").onclick = () => api.remux(card.id);
+  card.stopPreview = () => {
+    clearTimeout(replayTimer);
+    previewReq++;
+    box.hidden = true;
+    pPlay.disabled = false;
+    pStatus.textContent = "";
+    if (!card.previewUrl) return;
+    pAudio.pause();
+    pAudio.removeAttribute("src");
+    pAudio.load();
+    pAudio.hidden = true;
+    URL.revokeObjectURL(card.previewUrl);
+    card.previewUrl = null;
+  };
+  return box;
 }
 
 /** Показать блок прослушивания: ползунок по длине видео, по умолчанию — с первой фразы перевода. */
 function setupPreview(card, info) {
-  const box = card.node.querySelector(".preview");
   if (!info) {
-    box.hidden = true;
+    card.stopPreview?.();
     return;
   }
+  const box = card.preview ?? createPreview(card);
   box.hidden = false;
   const pos = box.querySelector(".preview-pos");
   const maxStart = Math.max(0, Math.floor(info.duration - info.length));
@@ -535,6 +574,14 @@ function setupSave(card, save) {
   card.saveEls.format.onchange = () => change({ videoFormat: card.saveEls.format.value });
   card.saveEls.reset.onclick = () => change(null);
   renderSave(card);
+}
+
+let saveFrame = null;
+function refreshSaveDefaults() {
+  saveFrame ??= requestAnimationFrame(() => {
+    saveFrame = null;
+    for (const card of cards.values()) if (!card.save) renderSave(card);
+  });
 }
 
 function renderSave(card) {
@@ -752,18 +799,17 @@ function applyUpdate(card, u) {
 let paused = false;
 let lastCount = "";
 function renderCount() {
-  const list = [...cards.values()];
   const by = {};
-  for (const c of list) by[c.state] = (by[c.state] ?? 0) + 1;
+  for (const c of cards.values()) by[c.state] = (by[c.state] ?? 0) + 1;
   const count = (...states) => states.reduce((n, st) => n + (by[st] ?? 0), 0);
   // ничего не поменялось (идёт только прогресс внутри шагов) — шапку не трогаем
-  const size = queueSize(list);
+  const size = queueSize(cards.values(), cards.size);
   const key = JSON.stringify([by, paused, size]);
   if (key === lastCount) return;
   lastCount = key;
   $("queueSize").hidden = !size;
   $("queueSize").textContent = size;
-  const total = list.length;
+  const total = cards.size;
   const done = count("done");
   const parts = [
     ["run", count("running"), "в работе"],
@@ -808,7 +854,7 @@ function renderCount() {
   $("pauseStatus").textContent = count("running")
     ? "Пауза. Начатые видео завершатся, остальные подождут."
     : "Очередь на паузе до нажатия «Продолжить».";
-  $("clearList").hidden = !list.some((c) => c.state !== "running");
+  $("clearList").hidden = total === count("running");
 }
 function showPause(on) {
   paused = Boolean(on);
@@ -856,7 +902,10 @@ $("cancelAll").onclick = async () => {
       .filter(Boolean).join(" "),
     buttons: [{ label: "Отменить все", value: true, kind: "danger" }, { label: "Не отменять", value: null, kind: "ghost" }],
   });
-  if (ok) api.cancelAll();
+  if (ok) {
+    $("shutdownAfter").checked = false;
+    api.cancelAll();
+  }
 };
 // выключить компьютер после очереди: галочка — только на этот запуск (main её не сохраняет)
 $("shutdownAfter").onchange = () => api.setShutdownAfter($("shutdownAfter").checked);
@@ -916,7 +965,7 @@ function askUser({ title, text, buttons }) {
 
 /** Карточку — из списка (видео уже убрано в главном процессе). */
 function dropCard(card) {
-  if (card.previewUrl) URL.revokeObjectURL(card.previewUrl);
+  card.stopPreview?.();
   visibleThumbs.unobserve(card.node);
   card.node.remove();
   cards.delete(card.id);
@@ -996,7 +1045,7 @@ async function initSettings() {
       if (key !== "parallelJobs" && key !== "diskJobs") syncDependent();
       if (SAVE_KEYS.includes(key)) {
         saveDefaults[key] = value;
-        for (const card of cards.values()) if (!card.save) renderSave(card);
+        refreshSaveDefaults();
       }
     });
     if (el.type === "range") el.addEventListener("input", syncDependent);
@@ -1042,6 +1091,7 @@ const info = await api.info();
 showPause(info.queuePaused);
 STEPS = info.steps;
 LANGS = info.languages;
+prepareCardTemplate();
 $("appVersion").textContent = `v${info.version}${info.portable ? " · портативная" : ""}`;
 $("repoBtn").hidden = !info.repoUrl;
 $("repoBtn").onclick = () => api.openRepo();
@@ -1052,14 +1102,9 @@ buildCloudCards();
 await initSettings();
 seasonalDecor($("season"));
 storage = cloudInfo(storage).id; // облака из настроек больше нет — первое
-await refreshAccount();
+accountReady = refreshAccount().catch(() => showAddNote("Не удалось проверить вход в облако", true));
 // список прошлого запуска (настройка «Сохранять список видео между запусками»): карточки с шагами,
 // файлами и прослушиванием; недоделанные main запускает после этого ответа
-for (const job of await api.listJobs()) {
-  createCard(job);
-  const card = cards.get(job.id);
-  for (const [step, st] of Object.entries(job.steps ?? {})) applyUpdate(card, { id: job.id, step, state: st.state ?? undefined, detail: st.detail, title: st.title });
-  applyUpdate(card, { id: job.id, state: job.state, outputs: job.outputs, outputBytes: job.outputBytes, hasTranslation: job.hasTranslation, preview: job.preview,
-    error: job.state === "error" ? job.error : "" });
-}
+for (const job of await api.listJobs()) createCard(job);
 updateCount();
+await accountReady;

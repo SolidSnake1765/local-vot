@@ -262,6 +262,40 @@
     </div>
   </div>
 
+  <template id="previewTpl">
+      <div class="preview">
+        <div class="preview-title">Звук этого видео</div>
+        <div class="preview-controls">
+          <input type="range" class="preview-pos" min="0" step="1" value="0">
+          <span class="preview-time">0:00</span>
+          <button class="btn btn-small preview-play" type="button">▶ 20 секунд</button>
+        </div>
+        <audio class="preview-audio" controls hidden></audio>
+        <p class="muted small preview-status"></p>
+        <div class="sound">
+          <div class="sound-row">
+            <span class="sound-label">Оригинал</span>
+            <input type="range" class="snd-orig" min="0" max="100" step="5" title="Громкость оригинала">
+            <b class="sound-val snd-orig-val"></b>
+            <div class="seg" role="group" aria-label="Когда приглушать оригинал">
+              <button type="button" class="seg-btn snd-mode" data-mode="duck">под переводом</button>
+              <button type="button" class="seg-btn snd-mode" data-mode="constant">всё время</button>
+            </div>
+          </div>
+          <div class="sound-row">
+            <span class="sound-label">Перевод</span>
+            <input type="range" class="snd-voice" min="0.5" max="2" step="0.1" title="Громкость перевода">
+            <b class="sound-val snd-voice-val"></b>
+            <label class="check sound-auto"><input type="checkbox" class="snd-auto"> подстроить под оригинал</label>
+          </div>
+        </div>
+        <div class="sound-dirty" hidden>
+          <span>Звук изменён — в сохранённых файлах ещё прежний</span>
+          <button class="btn btn-small snd-save" type="button">Сохранить с этим звуком</button>
+        </div>
+      </div>
+  </template>
+
   <template id="jobTpl">
     <article class="job">
       <div class="job-head">
@@ -314,37 +348,6 @@
       <ol class="steps"></ol>
       <p class="error job-error" hidden></p>
       <div class="outputs" hidden></div>
-      <div class="preview" hidden>
-        <div class="preview-title">Звук этого видео</div>
-        <div class="preview-controls">
-          <input type="range" class="preview-pos" min="0" step="1" value="0">
-          <span class="preview-time">0:00</span>
-          <button class="btn btn-small preview-play" type="button">▶ 20 секунд</button>
-        </div>
-        <audio class="preview-audio" controls hidden></audio>
-        <p class="muted small preview-status"></p>
-        <div class="sound">
-          <div class="sound-row">
-            <span class="sound-label">Оригинал</span>
-            <input type="range" class="snd-orig" min="0" max="100" step="5" title="Громкость оригинала">
-            <b class="sound-val snd-orig-val"></b>
-            <div class="seg" role="group" aria-label="Когда приглушать оригинал">
-              <button type="button" class="seg-btn snd-mode" data-mode="duck">под переводом</button>
-              <button type="button" class="seg-btn snd-mode" data-mode="constant">всё время</button>
-            </div>
-          </div>
-          <div class="sound-row">
-            <span class="sound-label">Перевод</span>
-            <input type="range" class="snd-voice" min="0.5" max="2" step="0.1" title="Громкость перевода">
-            <b class="sound-val snd-voice-val"></b>
-            <label class="check sound-auto"><input type="checkbox" class="snd-auto"> подстроить под оригинал</label>
-          </div>
-        </div>
-        <div class="sound-dirty" hidden>
-          <span>Звук изменён — в сохранённых файлах ещё прежний</span>
-          <button class="btn btn-small snd-save" type="button">Сохранить с этим звуком</button>
-        </div>
-      </div>
       <div class="job-actions" hidden>
         <div class="action-row">
           <button class="btn btn-small job-retranslate" type="button"></button>

@@ -17,8 +17,8 @@ export function sizeTitle(bytes) {
   return known(bytes) ? `${formats[0].format(bytes)} Б` : "Не удалось узнать размер файла";
 }
 
-export function queueSize(list) {
-  if (!list.length) return "";
+export function queueSize(list, length = list.length) {
+  if (!length) return "";
   let total = 0, pending = 0, missing = 0, pendingMissing = 0, active = 0;
   for (const { bytes, state } of list) {
     const waiting = state === "idle" || state === "queued" || state === "running";
@@ -33,8 +33,8 @@ export function queueSize(list) {
   }
   const sum = (bytes, unknown, n) => unknown === n ? "размер неизвестен"
     : (unknown ? "от " : "") + formatSize(bytes);
-  const parts = [`Исходники · ${sum(total, missing, list.length)}`];
-  if (active && active < list.length) parts.push(`В работе и ожидании · ${sum(pending, pendingMissing, active)}`);
+  const parts = [`Исходники · ${sum(total, missing, length)}`];
+  if (active && active < length) parts.push(`В работе и ожидании · ${sum(pending, pendingMissing, active)}`);
   if (missing) parts.push(`Без размера · ${missing}`);
   return parts.join("   /   ");
 }

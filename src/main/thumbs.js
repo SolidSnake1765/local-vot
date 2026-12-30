@@ -11,7 +11,7 @@ const TIMEOUT_MS = 20_000; // одна миниатюра дольше — по�
 
 let child = null;
 let seq = 0;
-const pending = new Map(); // id запроса → { resolve, timer }
+const pending = new Map(); // id запроса → { proc, resolve, timer }
 let idleTimer = null;
 let broken = false; // помощник не запускается вообще — дальше сразу ffmpeg
 
@@ -28,11 +28,13 @@ function startHelper() {
   proc.on("exit", () => {
     if (child === proc) child = null;
     // недоделанные — через ffmpeg
-    for (const { resolve, timer } of pending.values()) {
-      clearTimeout(timer);
-      resolve(null);
+    for (const [id, request] of pending) {
+      // После таймаута у нового помощника уже могут быть свои запросы.
+      if (request.proc !== proc) continue;
+      clearTimeout(request.timer);
+      pending.delete(id);
+      request.resolve(null);
     }
-    pending.clear();
   });
   proc.on("message", (msg) => {
     const req = pending.get(msg?.id);
@@ -66,7 +68,7 @@ export function windowsThumb(file) {
       if (child === proc) child = null;
       proc.kill(); // остальные ожидающие получат null при выходе помощника
     }, TIMEOUT_MS);
-    pending.set(id, { resolve, timer });
+    pending.set(id, { proc, resolve, timer });
     proc.send({ id, file }, (e) => {
       if (!e) return;
       clearTimeout(timer);
