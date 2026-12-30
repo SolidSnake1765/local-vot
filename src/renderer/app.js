@@ -292,7 +292,7 @@ $("findDuplicate").onclick = () => {
   located?.classList.remove("located");
   located = cards.get(duplicateIds[duplicateIndex]).node;
   located.classList.add("located");
-  located.style.scrollMarginTop = `${$("queueBar").offsetHeight + 10}px`;
+  located.style.scrollMarginTop = `${$("queueBar").offsetHeight + 60}px`;
   located.scrollIntoView({ block: "start", behavior: "instant" });
   clearTimeout(highlightTimer);
   highlightTimer = setTimeout(() => located?.classList.remove("located"), 3000);
@@ -309,17 +309,18 @@ function showAddNote(text, isError = false) {
   if (text) addNoteTimer = setTimeout(() => showAddNote(""), isError ? 30_000 : 12_000);
 }
 
-const dz = $("dropzone");
-dz.onclick = async () => addFiles(await api.pickVideos());
-$("pickVideoFolder").onclick = async () => addFiles(await api.pickVideoFolder());
-// брошенный мимо зоны файл не должен никуда уходить
+// Большая и компактная зоны принимают файлы одинаково. Их высота не меняет длину списка.
 for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault());
-dz.addEventListener("dragenter", () => dz.classList.add("over"));
-dz.addEventListener("dragleave", () => dz.classList.remove("over"));
-dz.addEventListener("drop", (e) => {
-  dz.classList.remove("over");
-  addFiles([...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean));
-});
+for (const dz of [$("dropzone"), $("quickDrop")]) {
+  dz.onclick = async () => addFiles(await api.pickVideos());
+  dz.addEventListener("dragenter", () => dz.classList.add("over"));
+  dz.addEventListener("dragleave", () => dz.classList.remove("over"));
+  dz.addEventListener("drop", (e) => {
+    dz.classList.remove("over");
+    addFiles([...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean));
+  });
+}
+$("quickFolder").onclick = $("pickVideoFolder").onclick = async () => addFiles(await api.pickVideoFolder());
 
 // ---------- карточки заданий ----------
 const visibleThumbs = new IntersectionObserver((entries) => {

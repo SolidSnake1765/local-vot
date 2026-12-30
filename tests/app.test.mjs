@@ -275,6 +275,16 @@ test("200 карточек, 90 смен лимита, язык и оформле
   const app = await launch(dir, 9355);
   try {
     assert.ok(await app.waitFor('document.querySelectorAll(".job").length === 200'));
+    await app.evaluate('document.querySelector(".work").scrollTop = 3500');
+    assert.ok(await app.waitFor(`document.getElementById("quickDrop").offsetHeight > 0`));
+    assert.ok(await app.evaluate(`(() => {
+      const dz = document.getElementById("quickDrop").getBoundingClientRect();
+      const area = document.querySelector(".work").getBoundingClientRect();
+      return dz.top >= area.top && dz.top < area.top + 16 && dz.height <= 44 &&
+        document.elementFromPoint(dz.left + 20, dz.top + 15).closest("#quickDrop") !== null;
+    })()`));
+    await app.evaluate('document.querySelector(".work").scrollTop = 0');
+    assert.ok(await app.waitFor('!document.getElementById("quickDrop").offsetHeight'));
     const state = await app.evaluate(`(async () => {
       const byId = (id) => document.getElementById(id);
       const change = (el, v) => { el.value = v; el.dispatchEvent(new Event("change")); };

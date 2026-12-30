@@ -584,15 +584,24 @@ option { background: var(--surface); }
 
 /* ---------- шапка очереди не уезжает при прокрутке длинного списка ---------- */
 /* .work прокручивается сам; полоса прилипает к его верху и закрывает карточки под собой */
-.queue-sentinel { height: 0; }
+.queue-sentinel { height: 0; position: relative; top: -50px; }
+.quick-add { display: none; position: absolute; inset: -50px 0 auto; height: 50px;
+  padding: 8px 22px 2px; align-items: stretch; gap: 10px; background: var(--bg); }
+.stuck .quick-add { display: flex; }
+.quick-add .btn { flex: none; }
+.quick-add .dropzone { padding: 0 8px; border-radius: 10px; flex-direction: row;
+  justify-content: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.quick-add .dropzone::before, .quick-add .dropzone::after { display: none; }
+.quick-add .dz-icon { width: 22px; height: 22px; font-size: 16px; margin: 0; }
+@media (max-width: 960px) { .quick-add { padding-inline: 16px; } }
 .queue-bar {
-  position: sticky; top: -20px; z-index: 5; /* -20px — отступ сверху у .work: прилипает к самому краю */
+  position: sticky; top: 30px; z-index: 5; /* 50px для компактной зоны минус отступ .work */
   margin: 0 -22px 14px; padding: 0 22px 10px;
   background: var(--bg);
 }
 /* узкое окно: у .work отступы 16px — полоса тянется ровно до краёв (правило — после основного, иначе то перебьёт его
    и полоса вылезет за край на 6px с горизонтальной прокруткой) */
-@media (max-width: 960px) { .queue-bar { top: -16px; margin: 0 -16px 14px; padding: 0 16px 10px; } }
+@media (max-width: 960px) { .queue-bar { top: 34px; margin: 0 -16px 14px; padding: 0 16px 10px; } }
 .queue-bar .jobs-head { padding-top: 10px; }
 .queue-bar .jobs-head h2 { margin: 0; }
 @media (max-width: 1000px) {
