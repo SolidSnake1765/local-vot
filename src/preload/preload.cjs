@@ -2,7 +2,7 @@
 // только к этим функциям.
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
-const EVENTS = ["queue:paused", "cloud:code", "job:update", "app:shutdown"];
+const EVENTS = ["jobs:scanning", "queue:paused", "cloud:code", "job:update", "app:shutdown"];
 
 contextBridge.exposeInMainWorld("api", {
   info: () => ipcRenderer.invoke("app:info"),
@@ -25,6 +25,9 @@ contextBridge.exposeInMainWorld("api", {
   pickFolder: () => ipcRenderer.invoke("dialog:pickFolder"),
 
   addJobs: (files) => ipcRenderer.invoke("jobs:add", files),
+  confirmJobs: (id, choices) => ipcRenderer.invoke("jobs:confirm", id, choices),
+  stopScan: () => ipcRenderer.invoke("jobs:stopScan"),
+  setJobTrack: (id, track) => ipcRenderer.invoke("jobs:track", id, track),
   listJobs: () => ipcRenderer.invoke("jobs:list"),
   cancelJob: (id) => ipcRenderer.invoke("jobs:cancel", id),
   startJob: (id) => ipcRenderer.invoke("jobs:start", id),

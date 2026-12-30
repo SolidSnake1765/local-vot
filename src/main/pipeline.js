@@ -5,7 +5,7 @@ import { copyFile, mkdir, open, rename, rm, stat, statfs } from "node:fs/promise
 import path from "node:path";
 import * as disk from "./yadisk.js";
 import { translate } from "./vot.js";
-import { analyzeVoice, audioKbps, audioOffset, loudnessProfile, makeLight, mixAudio, mkvPlan, mux, probe, videoPlan } from "./media.js";
+import { analyzeVoice, audioKbps, audioOffset, loudnessProfile, makeLight, mixAudio, mkvPlan, mux, replaceDub, probe, videoPlan } from "./media.js";
 import { detectedName, langName, SOURCE_LANGS } from "./languages.js";
 import { phaseEstimate } from "./estimate.js";
 import { workRoot } from "./paths.js";
@@ -109,7 +109,7 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
     getToken: async () => token };
   const work = path.join(workRoot(), `${job.id}-${Date.now()}`);
   await mkdir(work, { recursive: true });
-  const name = path.parse(file).name;
+  const name = job.outputStem || path.parse(file).name;
   let current = null;
   const step = (stepId, patch = {}) => {
     current = stepId;
@@ -166,11 +166,20 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
         ? "Отмечены только субтитры, а Яндекс их не прислал — сохранять нечего. Перевод получен: отметьте в строке «Сохранить» у этого видео «Видео» или дорожку и нажмите «Пересобрать видео»."
         : "Для этого видео ничего не отмечено в «Сохранить». Перевод получен: отметьте нужное и нажмите «Пересобрать видео» — Яндекс заново не понадобится.");
     }
+    const targets = job.renew ?? [];
+    const target = kind => targets.find(t => t.kind === kind);
+    const videoTarget = target("saveVideo");
+    const embedded = videoTarget?.embedded && videoTarget.dub !== (job.track ?? 0);
     const outDir = options.outputDir || path.dirname(file);
-    await mkdir(outDir, { recursive: true });
+    const destination = (kind, filename) => path.join(target(kind) ? path.dirname(target(kind).file) : outDir, filename);
+    if (["saveVideo", "saveAudio", "saveVoice", "saveSubs"].some(k => options[k] && !target(k))) {
+      await mkdir(outDir, { recursive: true });
+    }
     const srcSize = options.saveVideo ? (await stat(file)).size : 0;
     // видео копируется без перекодирования — итог весит примерно как исходник
-    await ensureSpace(outDir, (options.saveVideo ? srcSize * 1.02 : 0) + 100 * MB,
+    const firstTarget = targets.find(t => options[t.kind]);
+    const spaceDir = options.saveVideo ? (videoTarget && path.dirname(videoTarget.file)) : firstTarget && path.dirname(firstTarget.file);
+    await ensureSpace(spaceDir || outDir, (options.saveVideo ? srcSize * 1.02 : 0) + 100 * MB,
       options.saveVideo ? "для видео с переводом" : "для файлов перевода");
 
     const outputs = [];
@@ -193,7 +202,7 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
       if (options.saveAudio) {
         // готовая звуковая дорожка: оригинал + перевод, как в видео, — для внешней дорожки в плеере;
         // звук оригинала — из копии, сделанной вместе с облегчённой (не читаем заново гигабайты видео)
-        pending = await freePath(path.join(outDir, `${name} [${tag}].m4a`), signal);
+        pending = await freePath(destination("saveAudio", `${name} [${tag}].m4a`), signal);
         const out = pending;
         const { autoGainDb } = await saveMix(out, options.saveVideo ? "1/2 · Звуковая дорожка" : "Звуковая дорожка");
         mixOpts.premixedGain = autoGainDb;
@@ -206,21 +215,29 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
       if (options.saveVideo) {
         // формат исходника (если можно, иначе MKV) или выбранный MP4/MKV; не собралось — пробуем MKV
         const srcExt = path.extname(file).slice(1).toLowerCase();
-        let plan = videoPlan(srcExt, src.audioCodec, options.videoFormat ?? "source");
+        const wanted = videoTarget ? path.extname(videoTarget.file).slice(1).toLowerCase() : srcExt;
+        let plan = videoPlan(wanted, src.audioCodec, videoTarget ? "source" : options.videoFormat ?? "source");
         log.info(`видео #${job.no}`, `сохранение видео: .${plan.ext}, перевод ${plan.voice} ${audioKbps(plan.voice, src.audio)} кбит/с, `
           + `оригинал ${plan.origCodec === "copy" ? "без пережатия" : plan.origCodec}${plan.reason ? `, MKV: ${plan.reason}` : ""}`
           + `${premixed ? ", звук из готовой .m4a" : ""}${options.fastAudio ? ", быстрое кодирование" : ""}`);
         // дорожку с переводом (AAC) — отдельно и на всех ядрах (encodeAac), из копии звука оригинала; видео потом
         // только складывается из готового, без кодирования. Без копии звука или с другим кодеком (AVI, WebM…) —
         // как раньше: сведение прямо при сборке видео
-        if (!premixed && plan.voice === "aac" && typeof origAudio(job) !== "string") {
+        if (!premixed && plan.voice === "aac" && (embedded || typeof origAudio(job) !== "string")) {
           const mix = path.join(work, "mix.m4a");
           mixOpts.premixedGain = (await saveMix(mix, "1/2 · Звук")).autoGainDb;
           premixed = mix;
         }
         const build = async (p) => {
-          pending = await freePath(path.join(outDir, `${name} [${tag}].${p.ext}`), signal);
+          pending = await freePath(destination("saveVideo", `${name} [${tag}].${p.ext}`), signal);
           const out = pending;
+          if (embedded) {
+            if (!premixed || !src.tracks[videoTarget.dub]) throw new Error("Состав дорожек изменился. Добавьте видео заново.");
+            return withSaveProgress(out, "2/2 · Обновляем перевод", srcSize, step, async onP => {
+              await replaceDub(file, premixed, options.embedSubs ? result.subs : null, out, src, videoTarget.dub, p, onP, signal);
+              return { autoGainDb: mixOpts.premixedGain };
+            });
+          }
           return withSaveProgress(out, premixed || options.saveAudio ? "2/2 · Видео" : "Видео", srcSize, step, (onP) =>
             mux(file, result.audio, options.embedSubs ? result.subs : null, out, { ...mixOpts, premixed }, job.duration, onP,
               signal, p));
@@ -229,7 +246,7 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
         try {
           built = await build(plan);
         } catch (e) {
-          if (signal?.aborted || plan.ext === "mkv" || e.code === "MEDIA_IO" || diskFullError(e)) throw e;
+          if (signal?.aborted || embedded || !pending || plan.ext === "mkv" || e.code === "MEDIA_IO" || diskFullError(e)) throw e;
           log.warn(`видео #${job.no}`, `.${plan.ext} не собрался — повтор в MKV`, e);
           await rm(pending, { force: true });
           pending = null;
@@ -257,7 +274,7 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
       }
       if (options.saveVoice) {
         step("save", { detail: "Записываем голос перевода", progress: null });
-        pending = await freePath(path.join(outDir, `${name} [${tag}, голос].mp3`), signal);
+        pending = await freePath(destination("saveVoice", `${name} [${tag}, голос].mp3`), signal);
         await copyFile(result.audio, pending);
         outputs.push(pending);
         pending = null;
@@ -265,7 +282,7 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
       // субтитры уже легли рядом с видео — второй такой же файл не нужен
       if (options.saveSubs && result.subs && !outputs.some((p) => p.toLowerCase().endsWith(".srt"))) {
         step("save", { detail: "Записываем субтитры", progress: null });
-        pending = await freePath(path.join(outDir, `${name} [RU].srt`), signal);
+        pending = await freePath(destination("saveSubs", `${name} [RU].srt`), signal);
         await copyFile(result.subs, pending);
         outputs.push(pending);
       }
@@ -279,7 +296,7 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
       }
       throw diskFullError(e) ?? e;
     }
-    step("save", { state: "done", detail: [saveNote, ...notes].filter(Boolean).join(" · ") });
+    step("save", { state: targets.length ? "active" : "done", detail: [saveNote, ...notes].filter(Boolean).join(" · ") });
     return { outputs, lively, lang };
   } catch (e) {
     if (current) emit({ step: current, state: signal?.aborted ? "cancelled" : "error", detail: signal?.aborted ? "Отменено" : e.message });

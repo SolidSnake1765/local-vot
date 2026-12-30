@@ -13,7 +13,7 @@ const queueFile = () => path.join(app.getPath("userData"), "queue.json");
 // что из задания сохраняется как есть (остальное — controller, mode, replace — живёт только в этом запуске)
 const FIELDS = ["id", "no", "file", "name", "bytes", "lively", "lang", "diskPath", "duration", "voiceUsed", "langUsed", "outputs",
   "save", "sound", "savedSound", "origOffset", "origLoudness", "steps", "error",
-  "mode", "replace"]; // mode/replace — у прерванных: пересборка продолжится пересборкой, а не новым переводом
+  "track", "review", "renew", "outputStem", "mode", "replace"]; // mode/replace — у прерванных: пересборка продолжится пересборкой, а не новым переводом
 
 /**
  * Задание → запись в файл. Идущие и ждущие очереди сохраняются как «в очереди» — при следующем запуске

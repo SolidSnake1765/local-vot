@@ -57,7 +57,7 @@ mock.module(src("media.js"), { namedExports: {
     return { loudness: -18, segments: [] };
   },
   audioKbps: () => 128, videoPlan: () => ({ ext: "mkv", voice: "aac" }), mkvPlan: () => ({}),
-  mux: async () => { if (world.failMux) throw new Error("Сбой видео"); return {}; },
+  replaceDub: async () => {}, mux: async () => { if (world.failMux) throw new Error("Сбой видео"); return {}; },
   mixAudio: async (_orig, _audio, out, opts) => {
     if (world.failSave && !opts.single) throw Object.assign(new Error("ffmpeg stopped"), { code: "FFMPEG" });
     await enter("save", world.saveSec);

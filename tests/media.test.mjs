@@ -2,14 +2,15 @@
 // «щелчками» в известные моменты. Проверяем, что после сведения и сжатия (в том числе кусками на всех ядрах)
 // каждый щелчок на своём месте, лишних звуков нет (неудачный стык кусков слышен в тишине), задержка звука
 // оригинала ставится точно, а облегчённая копия держит звук там же, где он в видео.
-import { test } from "node:test";
+import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
+const { inspectFiles, installRenewal, trackChoice } = await import("../src/main/imports.js");
 const media = await import("../src/main/media.js");
 const FFMPEG = new URL("../vendor/ffmpeg/ffmpeg.exe", import.meta.url);
 const skip = !existsSync(FFMPEG) && "нет vendor/ffmpeg/ffmpeg.exe (scripts/build-ffmpeg.sh)";
@@ -250,6 +251,154 @@ test("Перевод первым, оригинал вторым — в обла
     writeFileSync(preview, data);
     await check(preview);
   }
+});
+
+const inspect = (files, output = "") => inspectFiles(files, output, new Map(), () => {}, new AbortController().signal);
+
+test("Определение оригинала без привязки к порядку, без догадки о языке двух неизвестных дорожек", () => {
+  const en = { title: "", lang: "eng" }, ru = { title: "", lang: "rus" };
+  assert.deepEqual(trackChoice([en, ru]), { track: 0, dub: 1 });
+  assert.deepEqual(trackChoice([ru, en]), { track: 1, dub: 0 });
+  assert.deepEqual(trackChoice([{ title: "" }, { title: "" }]), { track: 0, dub: -1 });
+});
+
+test("Папка и отдельный файл — оригинал, соседний голос и видео RU объединены, нет двойного тега", { skip }, async () => {
+  const folder = path.join(dir, "neighbors");
+  mkdirSync(folder);
+  const clip = path.join(folder, "clip.mp4");
+  await ff(["-f", "lavfi", "-i", "color=c=gray:s=160x90:r=5", "-i", orig, "-t", "8", "-c:v", "libx264", "-c:a", "aac", clip]);
+  const dub = path.join(folder, "clip [RU живые] (2).mp4");
+  copyFileSync(clip, dub);
+  await ff(["-i", voice, "-t", "8", "-c:a", "aac", path.join(folder, "clip.rus.m4a")]);
+  copyFileSync(voice, path.join(folder, "clip-other [RU].m4a"));
+  for (const arg of [clip, folder]) {
+    const { items } = await inspect([arg]);
+    assert.equal(items.length, 1);
+    assert.deepEqual(items[0].review.targets.map(t => t.kind).sort(), ["saveAudio", "saveVideo"]);
+  }
+  assert.equal((await inspect([dub])).items[0].name, "clip");
+  const second = path.join(folder, "clip [RU].mp4");
+  copyFileSync(clip, second);
+  const versions = (await inspect([folder])).items;
+  assert.equal(versions.length, 3);
+  assert.ok(versions.every(i => !i.review.targets.length), "при нескольких версиях общий файл не заменяем");
+});
+
+test("Смена встроенной озвучки сохраняет вторую и третью дорожки, субтитры и оригинал до проверки", { skip }, async () => {
+  const video = path.join(dir, "embedded.mkv");
+  const subs = path.join(dir, "original.srt");
+  writeFileSync(subs, "1\n00:00:01,000 --> 00:00:03,000\nHello\n");
+  await ff(["-f", "lavfi", "-i", "color=c=gray:s=160x90:r=5", "-i", orig, "-i", voice, "-i", subs,
+    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "1:a", "-map", "3:s", "-t", "9",
+    "-metadata:s:a:0", "language=rus", "-metadata:s:a:1", "language=eng", "-metadata:s:a:2", "language=fra",
+    "-metadata:s:s:0", "language=eng", "-c:v", "libx264", "-c:a", "aac", "-c:s", "srt", video]);
+  const mixed = path.join(dir, "new.m4a");
+  await ff(["-i", voice, "-t", "9", "-c:a", "aac", mixed]);
+  const [{ review }] = (await inspect([video])).items;
+  assert.equal(review.track, 1);
+  const job = { review, track: 1, renew: review.targets, duration: 9, file: video };
+  const out = path.join(dir, "new.mkv"), before = readFileSync(video);
+  writeFileSync(out, "broken");
+  const trashed = path.join(dir, "trash.mkv");
+  const trash = async f => renameSync(f, trashed);
+  await assert.rejects(installRenewal(job, [out], trash));
+  assert.ok(before.equals(readFileSync(video)));
+  await media.replaceDub(video, mixed, null, out, await media.probe(video), 0, media.mkvPlan(""));
+  await assert.rejects(installRenewal(job, [out], trash, AbortSignal.abort()));
+  assert.ok(before.equals(readFileSync(video)));
+  const result = await installRenewal(job, [out], trash);
+  assert.deepEqual(result, { files: [video], warning: "" });
+  assert.ok(before.equals(readFileSync(trashed)));
+  const updated = await media.probe(video);
+  assert.deepEqual(updated.tracks.map(t => t.lang), ["rus", "eng", "fra"]);
+  assert.equal(updated.subtitles, 1);
+  for (const [i, t] of [6.5, 6.5, 3].entries()) assertAt((await sounds(video, `0:a:${i}`)).filter(t => t < 8), [t], 0.06);
+  copyFileSync(video, out);
+  const changed = await installRenewal(job, [out], trash);
+  assert.match(changed.warning, /изменён/);
+  assert.ok(existsSync(out));
+});
+
+test("Внешняя m4a с русским языком — замена после проверки, защита от изменения соседнего файла", { skip }, async () => {
+  const folder = path.join(dir, "externals");
+  mkdirSync(folder);
+  const clip = path.join(folder, "outside.mp4");
+  const sidecar = path.join(folder, "outside.m4a");
+  const fresh = path.join(folder, "outside [RU].m4a");
+  const trash = path.join(folder, "old.m4a");
+  await ff(["-f", "lavfi", "-i", "color=c=gray:s=160x90:r=5", "-i", orig, "-t", "8", "-c:v", "libx264", "-c:a", "aac", clip]);
+  await ff(["-i", voice, "-t", "8", "-c:a", "aac", "-metadata:s:a:0", "language=rus", sidecar]);
+  const [{ review }] = (await inspect([clip])).items;
+  assert.equal(review.targets[0].file, sidecar);
+  const job = { file: clip, review, renew: review.targets, duration: 8 };
+  const old = readFileSync(sidecar);
+  await ff(["-i", orig, "-t", "2", "-c:a", "aac", fresh]);
+  const recycle = async file => renameSync(file, trash);
+  await assert.rejects(installRenewal(job, [fresh], recycle), /короче/);
+  assert.ok(old.equals(readFileSync(sidecar)));
+  await ff(["-i", orig, "-t", "8", "-c:a", "aac", fresh]);
+  const updated = readFileSync(fresh);
+  assert.equal((await installRenewal(job, [fresh], recycle)).warning, "");
+  assert.ok(old.equals(readFileSync(trash)));
+  assert.ok(updated.equals(readFileSync(sidecar)));
+  copyFileSync(trash, fresh);
+  assert.match((await installRenewal(job, [fresh], recycle)).warning, /изменён/);
+  assert.ok(updated.equals(readFileSync(sidecar)));
+});
+
+test("Обновление MP4 от выбора оригинала до замены, сбой Яндекса оставляет старую версию", { skip }, async () => {
+  const folder = path.join(dir, "full");
+  mkdirSync(folder);
+  const file = path.join(folder, "clip [RU].mp4");
+  const sub = path.join(folder, "test.srt");
+  writeFileSync(sub, "1\n00:00:01,000 --> 00:00:03,000\nHello\n");
+  await ff(["-f", "lavfi", "-i", "color=c=gray:s=160x90:r=5", "-i", orig, "-i", voice, "-i", sub,
+    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-t", "9", "-c:v", "libx264",
+    "-c:a", "aac", "-c:s", "mov_text", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=rus",
+    "-metadata:s:s:0", "language=rus", file]);
+  const [{ review, name }] = (await inspect([folder])).items;
+  assert.equal(review.track, 0);
+  assert.equal(review.targets[0].dub, 1);
+  const before = readFileSync(file);
+  const settings = { saveVideo: true, saveAudio: false, embedSubs: true, videoFormat: "source", diskJobs: 2,
+    originalVolume: 100, voiceGain: 1, autoLevel: false };
+  let fail = true;
+  const src = f => new URL(`../src/main/${f}`, import.meta.url).href;
+  mock.module(src("config.js"), { exports: { loadSettings: () => settings } });
+  mock.module(src("paths.js"), { exports: { workRoot: () => path.join(folder, "work") } });
+  mock.module(src("log.js"), { exports: { log: { info() {}, warn() {}, error() {} } } });
+  mock.module(src("vot.js"), { exports: { translate: async (_url, _duration, base) => {
+    if (fail) throw new Error("Сбой перевода");
+    const audio = base + ".ru.mp3", subs = base + ".ru.srt";
+    await ff(["-i", voice, "-t", "9", "-c:a", "libmp3lame", "-f", "matroska", audio]);
+    writeFileSync(subs, "1\n00:00:01,000 --> 00:00:03,000\nПривет\n");
+    return { audio, subs, subsCount: 1, detectedLang: "en" };
+  } } });
+  const { runJob } = await import(src("pipeline.js"));
+  const job = { file, review, outputStem: name, id: "full", no: 1, lang: "auto", track: review.track, renew: review.targets };
+  const store = { id: "test", where: "на Диске", to: "на Диск", getToken: async () => "mock", api: {
+    freeSpace: async () => 1e9, publish: async () => "test", unpublish: async () => {},
+    upload: async (_token, light) => {
+      assertAt((await sounds(light)).filter(t => t < 8), [3], 0.06);
+      return "app:/test";
+    },
+  } };
+  const run = () => runJob(job, { getOptions: () => settings, store }, () => {}, new AbortController().signal);
+  await assert.rejects(run(), /Сбой перевода/);
+  assert.ok(before.equals(readFileSync(file)));
+  fail = false;
+  const { outputs } = await run();
+  assert.ok(before.equals(readFileSync(file)));
+  assert.equal(path.basename(outputs[0]), "clip [RU] (2).mp4");
+  const trash = path.join(folder, "trash.mp4");
+  const result = await installRenewal(job, outputs, async p => renameSync(p, trash));
+  assert.equal(result.warning, "");
+  assert.ok(before.equals(readFileSync(trash)));
+  const info = await media.probe(file);
+  assert.deepEqual(info.tracks.map(t => t.lang), ["eng", "rus"]);
+  assert.equal(info.subtitles, 1);
+  assertAt((await sounds(file, "0:a:0")).filter(t => t < 8), [3], 0.06);
+  assertAt((await sounds(file, "0:a:1")).filter(t => t < 8), [3, 6.5], 0.06);
 });
 
 test.after(() => rmSync(dir, { recursive: true, force: true }));

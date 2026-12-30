@@ -742,3 +742,26 @@ option { background: var(--surface); }
   65% { transform: translate(38px, -63vh); opacity: .48; }
   100% { transform: translate(-45px, -98vh); opacity: 0; }
 }
+
+/* Выбор источника звука и повторный перевод */
+#scanStatus, .audio-source, .review-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+#scanStatus { padding-top: 8px; color: var(--accent); font-size: 13px; }
+#scanStatus[hidden] { display: none; }
+.audio-source { margin-top: 10px; font-size: 12px; color: var(--muted); }
+.audio-source select { width: auto; max-width: min(390px, 100%); margin: 0; padding-block: 5px; }
+.track-tag { background: rgba(126,224,255,.08); border: 1px solid rgba(126,224,255,.22);
+  color: var(--accent); border-radius: 20px; font-size: 12px; padding: 3px 9px; }
+.ask-card:has(.review-list) { width: min(760px, 94vw); max-height: 92vh; display: flex; flex-direction: column; }
+.review-list { overflow-y: auto; margin: 12px 0 16px; }
+.review-item { padding: 12px; background: var(--surface-2); border-radius: 12px; border: 1px solid var(--border); }
+.review-item + .review-item { margin-top: 8px; }
+.review-item strong, .review-item small { display: block; overflow-wrap: anywhere; }
+.review-item small { color: var(--muted); margin-top: 6px; font-size: 12px; line-height: 1.45; }
+.review-item .review-tags { color: var(--accent); }
+.review-selects { display: flex; align-items: end; gap: 12px; margin-top: 10px; }
+.review-selects label { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); }
+.review-selects select { font-size: 13px; background-color: var(--surface); }
+.review-selects label:last-child { flex: 0 0 205px; }
+.review-actions { font-size: 13px; }
+.replace-stream { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; margin-top: 8px; }
+.replace-stream select { margin: 0; width: auto; max-width: 62%; font-size: 13px; }

@@ -6,10 +6,11 @@ import { fileURLToPath } from "node:url";
 import { cloudById, cloudOf, CLOUDS, livelyCloud, publicClouds } from "./clouds.js";
 import { flushSettings, getCredentials, getGoogleCredentials, loadSettings, loadWindowState, saveSettings, saveWindowState } from "./config.js";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
-import { readdir, rename, rm, stat } from "node:fs/promises";
+import { rename, rm, stat } from "node:fs/promises";
 import { describeMix, origAudio, origAudioPath, profilePath, reserveDiskTurn, runJob, STEPS, translationCacheDir, wakeDiskTurn } from "./pipeline.js";
 import { loadQueue, removeQueueFile, saveQueue, serializeJob } from "./persist.js";
 import { grabFrame, probe, renderPreview, setTempDir } from "./media.js";
+import { VIDEO_EXT, identity, inspectFiles, installRenewal, key as fileKey } from "./imports.js";
 import { limiter, MAX_PARALLEL_JOBS } from "./limit.js";
 import { stopThumbHelper, windowsThumb } from "./thumbs.js";
 import { isPortable, setupDataPaths, workRoot } from "./paths.js";
@@ -38,9 +39,6 @@ process.on("uncaughtException", (e) => log.error("программа", e));
 process.on("unhandledRejection", (e) => log.error("программа", e instanceof Error ? e : new Error(String(e))));
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-// всё, что читает встроенный ffmpeg; тот же список показывает интерфейс
-const VIDEO_EXT = ["mp4", "mkv", "mov", "avi", "webm", "m4v", "wmv", "flv", "ts",
-  "mpg", "mpeg", "m2ts", "mts", "3gp", "vob", "ogv"];
 
 // Куда загружается облегчённая копия для переводчика (кнопка «Облако»): список облаков — clouds.js.
 // Копия видео помнит своё облако по пути (job.diskPath, см. cloudOf).
@@ -71,7 +69,8 @@ let batch = { done: 0, failed: 0 };
 
 function publicJob(j) {
   return { id: j.id, file: j.file, name: j.name, bytes: j.bytes ?? null, outputBytes: j.outputBytes, state: j.state, lively: j.lively, lang: j.lang,
-    voiceUsed: j.voiceUsed, langUsed: j.langUsed, save: j.save ?? null };
+    voiceUsed: j.voiceUsed, langUsed: j.langUsed, save: j.save ?? null,
+    review: j.review, track: j.track, renew: j.renew };
 }
 
 /**
@@ -193,6 +192,9 @@ async function runOne(job) {
   try {
     // вход в выбранное облако — чтобы загрузить копию (пересборке облако не нужно); вход в Яндекс — ещё и ради
     // живых голосов: при другом облаке он по желанию
+    if (job.review?.stamp && (await identity(job.file))?.stamp !== job.review.stamp) {
+      throw new Error("Исходный файл изменился. Уберите его из списка и добавьте заново, чтобы проверить дорожки.");
+    }
     const cloud = currentCloud();
     let storeToken = null;
     if (job.mode !== "remux") {
@@ -223,8 +225,7 @@ async function runOne(job) {
     };
     const store = storeToken ? { id: cloud.id, where: cloud.where, to: cloud.to, throttledBps: cloud.throttledBps, api: cloud.api, getToken }
       : null;
-    const run = runJob(job, { getOptions, token, store, mode: job.mode, makeDiskRoom: () => makeDiskRoom(cloud), lightTurn,
-      listPosition, freeSlot }, (patch) => {
+    const report = (patch) => {
       if (patch.state) log[patch.state === "error" ? "warn" : "info"](scope, `${patch.step}: ${patch.state}${patch.detail ? ` — ${patch.detail}` : ""}`);
       // последнее состояние и подпись каждого шага — чтобы восстановленная карточка выглядела так же
       if (patch.step && (patch.state || patch.detail !== undefined || patch.title)) {
@@ -233,11 +234,38 @@ async function runOne(job) {
           ...((patch.title ?? prev.title) ? { title: patch.title ?? prev.title } : {}) } };
       }
       progress.push(patch);
-    }, job.controller.signal);
+    };
+    const run = runJob(job, { getOptions, token, store, mode: job.mode, makeDiskRoom: () => makeDiskRoom(cloud), lightTurn,
+      listPosition, freeSlot }, report, job.controller.signal);
     const { outputs, lively, lang } = await run;
     progress.flush();
-    const { files, stuck } = await replaceOutputs(job.replace ? (job.outputs ?? []) : [], outputs);
-    job.outputs = [...(job.replace ? [] : job.outputs ?? []), ...files];
+    const renewing = Boolean(job.renew?.length);
+    let replacement;
+    if (renewing) {
+      const detail = job.steps.save?.detail;
+      report({ step: "save", state: "active", detail: "Проверяем новый перевод перед заменой", progress: null });
+      try {
+        replacement = await installRenewal(job, outputs, p => shell.trashItem(p), job.controller.signal);
+      } catch (e) {
+        report({ step: "save", state: job.controller.signal.aborted ? "cancelled" : "error", detail: e.message });
+        throw e;
+      }
+      report({ step: "save", state: "done", detail });
+    } else {
+      const old = (job.outputs ?? []).filter(p => fileKey(p) !== fileKey(job.file));
+      replacement = await replaceOutputs(job.replace ? old : [], outputs);
+    }
+    const { files, stuck, warning } = replacement;
+    if (renewing) {
+      job.outputs = [...new Set([...(job.outputs ?? []), ...files])];
+      if (files.includes(job.file)) {
+        const updated = await identity(job.file);
+        job.review.stamp = updated?.stamp;
+        job.bytes = updated?.bytes;
+      }
+      job.renew = [];
+      job.review.targets = [];
+    } else job.outputs = [...(job.replace ? [] : job.outputs ?? []), ...files];
     job.outputBytes = undefined;
     // звук, с которым собраны файлы, закрепляется за видео: дальше его меняют только в карточке
     job.sound = soundUsed;
@@ -252,7 +280,7 @@ async function runOne(job) {
     notify(`Готово: ${job.name}`, `Сохранено: ${files.map((p) => path.extname(p).slice(1).toUpperCase()).join(", ")}`);
     send("job:update", { id: job.id, state: "done", outputs: job.outputs, voiceUsed: lively, langUsed: lang, lively: job.lively, lang: job.lang,
       hasTranslation: true, preview: previewInfo(job),
-      note: stuck ? `Прежнюю версию убрать не удалось (файлов: ${stuck}) — возможно, она открыта в плеере. Новая сохранена рядом.` : "" });
+      renew: job.renew, bytes: job.bytes, note: warning || (stuck ? `Прежнюю версию убрать не удалось (файлов: ${stuck}) — возможно, она открыта в плеере. Новая сохранена рядом.` : "") });
     refreshSizes([job]);
   } catch (e) {
     progress?.flush();
@@ -284,7 +312,7 @@ async function runOne(job) {
         notify("Очередь переведена", `Готово: ${done}${failed ? ` · с ошибкой: ${failed}` : ""}`);
       }
       // всё отменили сами — значит, человек у компьютера, выключать не надо
-      if (shutdownAfter && done + failed > 0) startShutdownCountdown();
+      if (shutdownAfter && done + failed > 0 && !imports.size) startShutdownCountdown();
     }
   }
 }
@@ -415,6 +443,7 @@ function restoreJobs(saved) {
     if (job.state !== "queued" || (job.mode === "remux" && !job.translation)) job.mode = "translate";
     job.mode ??= "translate";
     job.lang ??= "auto";
+    job.track ??= 0;
     hideVideo(job.file, job.no);
     jobs.set(job.id, job);
   }
@@ -513,40 +542,6 @@ async function notify(title, body, { force = false } = {}) {
 }
 const shownNotifications = new Set();
 
-const isVideo = (file) => VIDEO_EXT.includes(path.extname(file).slice(1).toLowerCase());
-// наши же результаты: «имя [RU].mkv», «имя [RU живые] (2).mkv» — их переводить не надо
-const isOurOutput = (file) => /\[RU[^\]]*\]( \(\d+\))?$/.test(path.parse(file).name);
-
-// Один проход по найденным результатам вместо перебора всех форматов и голосов для каждого видео.
-const byFileName = new Intl.Collator("ru", { numeric: true }).compare;
-function translatedSources(files) {
-  const sources = new Set();
-  for (const file of files) {
-    if (!file.includes("[")) continue;
-    const { dir, name, ext } = path.parse(file.toLowerCase());
-    const suffix = ext === ".m4a" || VIDEO_EXT.includes(ext.slice(1)) ? / \[ru(?: живые)?\]$/
-      : ext === ".mp3" ? / \[ru(?: живые)?, голос\]$/ : ext === ".srt" ? / \[ru\]$/ : null;
-    if (suffix?.test(name)) sources.add(path.join(dir, name.replace(suffix, "")));
-  }
-  return sources;
-}
-
-function alreadyTranslated(file, outputDir, nearby, output) {
-  const { dir, name } = path.parse(file);
-  return nearby.has(path.join(dir, name).toLowerCase()) ||
-    (output && output.has(path.join(outputDir, name).toLowerCase()));
-}
-
-/** Все файлы папки, включая вложенные (полные пути); нет доступа — пусто. */
-async function filesInFolder(dir, recursive = true) {
-  try {
-    const entries = await readdir(dir, { recursive, withFileTypes: true });
-    return entries.filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name));
-  } catch {
-    return [];
-  }
-}
-
 /**
  * Новая версия сохранена — прежние файлы того же вида (видео любого формата, .m4a, .mp3, .srt) уходят
  * в Корзину, а новые занимают их имена: «имя [RU] (2).mkv» → «имя [RU].mkv». Других видов не трогаем.
@@ -614,75 +609,87 @@ async function refreshSizes(list) {
   }
 }
 
-/**
- * Добавляет в очередь файлы и папки. Из папок берём только то, что ещё не переведено; видео,
- * которые уже есть в списке, не дублируем. Возвращает добавленные задания и пояснение, что пропущено.
- */
+// Планы остаются в главном процессе. Окно выбирает только действие и номер потока,
+// оно не передаёт программе пути для удаления.
+const imports = new Map();
+const inQueue = () => new Map([...jobs.values()].map(j => [fileKey(j.file), j.id]));
+
 async function addJobs(paths) {
+  cancelCountdown();
+  const id = randomUUID();
+  const controller = new AbortController();
+  imports.set(id, { controller });
+  try {
+    const plan = await inspectFiles(paths, loadSettings().outputDir, inQueue(),
+      (done, total) => send("jobs:scanning", { done, total }), controller.signal);
+    const review = plan.items.filter(i => i.review);
+    if (!review.length) {
+      imports.delete(id);
+      return commitJobs(plan, []);
+    }
+    const timer = setTimeout(() => imports.delete(id), 30 * 60_000);
+    timer.unref();
+    imports.set(id, { plan, timer });
+    return { id, count: plan.items.length, duplicateIds: [...plan.duplicates],
+      review: review.map(item => ({ file: item.file, ...item.review })) };
+  } catch (e) {
+    imports.delete(id);
+    if (controller.signal.aborted) return { cancelled: true };
+    throw e;
+  }
+}
+
+ipcMain.handle("jobs:confirm", (_e, id, choices) => {
+  const pending = imports.get(id);
+  if (!pending?.plan) return { added: [], duplicateIds: [], error: "Добавьте файлы ещё раз. Время выбора истекло." };
+  clearTimeout(pending.timer);
+  imports.delete(id);
+  return choices ? commitJobs(pending.plan, choices) : { cancelled: true };
+});
+ipcMain.handle("jobs:stopScan", () => { for (const p of imports.values()) p.controller?.abort(); });
+
+function commitJobs({ items, duplicates, rejected, foldersEmpty }, choices) {
   const settings = loadSettings();
   const { livelyVoice: lively, sourceLang } = settings;
   const lang = SOURCE_LANGS.some((l) => l.code === sourceLang) ? sourceLang : "auto";
-  const skipped = { inList: 0, translated: 0, outputs: 0 };
-  let foldersEmpty = 0;
-  const rejected = []; // отдельные файлы, которые не видео (в папках прочие файлы просто не берём)
-  const files = [];
-  const sizes = new Map();
-  const skippedInFolders = [];
-  // папка сохранения — один раз на всё добавление (в ней ищем уже готовые переводы)
-  let outputFiles = null;
-  for (const p of paths) {
-    const info = await stat(p).catch(() => null);
-    if (!info) { rejected.push(p); continue; }
-    if (!info.isDirectory()) {
-      if (isVideo(p)) { files.push(p); sizes.set(p, info.size); }
-      else rejected.push(p);
-      continue;
-    }
-    const all = await filesInFolder(p);
-    if (settings.outputDir && !outputFiles) outputFiles = translatedSources(await filesInFolder(settings.outputDir, false));
-    const existing = translatedSources(all);
-    const found = all.filter(isVideo).sort(byFileName);
-    if (!found.length) foldersEmpty++;
-    for (const file of found) {
-      if (isOurOutput(file)) skippedInFolders.push([file, "outputs"]);
-      else if (alreadyTranslated(file, settings.outputDir, existing, outputFiles)) skippedInFolders.push([file, "translated"]);
-      else files.push(file);
-    }
-  }
-  // Для отдельных файлов размер уже есть. У файлов из папок узнаём небольшими группами.
-  for (let i = 0; i < files.length; i += 32) {
-    await Promise.all(files.slice(i, i + 32).filter((f) => !sizes.has(f)).map(async (f) => sizes.set(f, await fileBytes(f))));
-  }
-  // что уже в списке — после всех ожиданий: пока читались папки, могли добавить что-то ещё (вторую папку);
-  // дальше до конца функции ожиданий нет, так что одно видео дважды не попадёт
-  const fileKey = (file) => path.resolve(file).toLowerCase();
-  const inList = new Map([...jobs.values()].map((j) => [fileKey(j.file), j.id]));
-  const duplicates = new Set();
-  for (const [file, reason] of skippedInFolders) {
-    const id = inList.get(fileKey(file));
-    if (id) duplicates.add(id);
-    else skipped[reason]++;
-  }
+  const skipped = { inList: 0, translated: 0 };
+  const inList = inQueue();
   const added = [];
-  for (const file of files) {
+  let i = 0;
+  for (const { file, bytes, review, repeat, name } of items) {
+    const choice = review ? choices[i++] : null;
     const key = fileKey(file);
     if (inList.has(key)) {
       duplicates.add(inList.get(key));
       continue;
     }
+    if (review && !["copy", "renew"].includes(choice?.mode)) { skipped.translated++; continue; }
+    const track = Number.isInteger(choice?.track) && review?.tracks[choice.track] ? choice.track : review?.track ?? 0;
+    const dub = choice?.dub ?? review?.targets.find(t => t.embedded)?.dub;
+    const renew = choice?.mode === "renew" ? review.targets
+      .filter(t => t.embedded ? Number.isInteger(dub) && review.tracks[dub] && dub !== track : !inList.has(fileKey(t.file)))
+      .map(t => t.embedded ? { ...t, dub } : t) : [];
+    if (choice?.mode === "renew" && !renew.length) { skipped.translated++; continue; }
+    const start = settings.autoStart && !review;
     // без «Запускать сразу» видео ждёт кнопки «Старт» / «Запустить все» — можно расставить порядок
     const no = ++jobCounter;
     hideVideo(file, no);
-    const bytes = sizes.get(file);
     const size = bytes == null ? "размер неизвестен" : `${(bytes / 1024 ** 3).toFixed(2)} ГБ`;
     log.info(`видео #${no}`, `добавлено: ${path.extname(file).slice(1).toUpperCase()}, ${size}`);
-    const job = { id: randomUUID(), no, file, bytes, name: path.basename(file), state: settings.autoStart ? "queued" : "idle",
+    const job = { id: randomUUID(), no, file, bytes, name: path.basename(file), state: start ? "queued" : "idle",
+      track, review, renew, outputStem: review?.tagged ? name : undefined,
       controller: new AbortController(), lively, lang, diskPath: null, duration: null, voiceUsed: null, langUsed: null };
+    if (renew.length) {
+      job.save = { ...pickSave(settings), saveVideo: false, saveAudio: false, saveVoice: false, saveSubs: false };
+      for (const target of renew) job.save[target.kind] = true;
+      if (job.save.saveVideo) job.save.videoFormat = "source";
+    }
+    if (repeat) duplicates.add(job.id);
     inList.set(key, job.id);
     jobs.set(job.id, job);
     queuePositions.set(job.id, order.length);
     order.push(job.id);
-    if (settings.autoStart) queue.push(job);
+    if (start) queue.push(job);
     added.push(publicJob(job));
   }
   if (added.length) cancelCountdown();
@@ -690,9 +697,8 @@ async function addJobs(paths) {
   schedulePersist();
   skipped.inList = duplicates.size;
   const note = [];
-  if (skipped.translated) note.push(`уже переведены: ${skipped.translated}`);
+  if (skipped.translated) note.push(`при выборе дорожек: ${skipped.translated}`);
   if (skipped.inList) note.push(`уже в списке: ${skipped.inList}`);
-  if (skipped.outputs) note.push(`наши готовые файлы: ${skipped.outputs}`);
   let text = note.length ? `Добавлено видео: ${added.length}. Пропущено — ${note.join(", ")}.` : "";
   if (foldersEmpty && !added.length && !note.length) text = "В папке нет видео.";
   let error = "";
@@ -703,9 +709,9 @@ async function addJobs(paths) {
       + ` Подходят: ${VIDEO_EXT.map((e) => e.toUpperCase()).join(", ")}.`;
     if (added.length) error = `Добавлено видео: ${added.length}. ${error}`;
   }
-  if (skipped.translated || skipped.inList || skipped.outputs || rejected.length) {
+  if (skipped.translated || skipped.inList || rejected.length) {
     log.info("очередь", `пропущено: уже переведены ${skipped.translated}, уже в списке ${skipped.inList}, `
-      + `наши файлы ${skipped.outputs}, не видео ${rejected.length}`);
+      + `не видео ${rejected.length}`);
   }
   return { added, note: text, error, duplicateIds: [...duplicates] };
 }
@@ -819,6 +825,7 @@ async function removeDiskCopy(job, { permanently = null } = {}) {
  */
 async function shutdown() {
   shuttingDown = true;
+  for (const p of imports.values()) p.controller?.abort();
   for (const controller of previewControllers.values()) controller.abort();
   shutdownAfter = false;
   clearTimeout(shutdownTimer);
@@ -985,6 +992,14 @@ ipcMain.handle("dialog:pickFolder", async () => {
 });
 
 ipcMain.handle("jobs:add", (_e, files) => addJobs(files));
+ipcMain.handle("jobs:track", (_e, id, track) => {
+  const job = jobs.get(id);
+  if (!job || job.state !== "idle" || !neverRan(job) || !Number.isInteger(track) || !job.review?.tracks[track]
+    || job.renew?.some(t => t.embedded && t.dub === track)) return job?.track;
+  job.track = track;
+  schedulePersist();
+  return track;
+});
 function cancelJob(job, why) {
   log.info(`видео #${job.no}`, why);
   job.controller.abort();

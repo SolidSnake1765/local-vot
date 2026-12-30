@@ -259,6 +259,7 @@ test("Ошибка сохранения — основной вариант по
     assert.doesNotMatch(app.log(), /ERROR +\[окно\]/);
     assert.equal(readFileSync(previous, "utf8"), "test audio");
     assert.equal(await app.evaluate(`document.querySelectorAll(".output").length`), 1);
+    assert.equal(await app.evaluate("window.api.listJobs().then(([j]) => j.track)"), 0);
     assert.ok(await app.close());
   } finally { app.kill(); }
 });
@@ -394,8 +395,11 @@ test("Повторы в папке и при выборе нескольких �
   try {
     assert.ok(await app.waitFor('document.querySelectorAll(".job").length === 32'));
     const repeat = await app.evaluate(`window.api.addJobs([${JSON.stringify(folder)}])`);
-    assert.equal(repeat.added.length, 0);
-    assert.match(repeat.note, /уже переведены: 1/);
+    assert.equal(repeat.review.length, 1);
+    assert.equal(repeat.review[0].translated, true);
+    const skipped = await app.evaluate(`window.api.confirmJobs(${JSON.stringify(repeat.id)}, [{mode:"skip"}])`);
+    assert.equal(skipped.added.length, 0);
+    assert.match(skipped.note, /при выборе дорожек: 1/);
     assert.equal(new Set(repeat.duplicateIds).size, 32);
     const paths = [jobs[25].file.toUpperCase(), jobs[2].file, jobs[25].file];
     const click = (id) => app.evaluate(`document.getElementById("${id}").click()`);
@@ -417,6 +421,60 @@ test("Повторы в папке и при выборе нескольких �
     assert.equal(mixed.added.length, 1);
     assert.deepEqual(mixed.duplicateIds, [jobs[1].id, mixed.added[0].id]);
     assert.ok(await app.close());
+  } finally { app.kill(); }
+});
+
+test("Папка переводов — просмотр, отмена, выбор дорожки и сохранение решения без автостарта", { skip, timeout: 60000 }, async () => {
+  const dir = path.join(base, "renew");
+  const profile = path.join(dir, "profile");
+  const folder = path.join(dir, "films");
+  mkdirSync(profile, { recursive: true });
+  mkdirSync(folder);
+  writeFileSync(path.join(profile, "settings.json"), JSON.stringify({ keepQueue: true, autoStart: true }));
+  const sound = path.join(dir, "silence.raw");
+  writeFileSync(sound, Buffer.alloc(16000 * 2 * 8));
+  const dub = path.join(folder, "film [RU].mp4");
+  await new Promise((resolve, reject) => {
+    const p = spawn(FFMPEG, ["-v", "error", "-i", video, "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", sound,
+      "-map", "0:v", "-map", "1:a", "-map", "1:a", "-c:v", "copy", "-c:a", "aac",
+      "-metadata:s:a:0", "language=rus", "-metadata:s:a:1", "language=eng", dub], { windowsHide: true });
+    p.on("close", c => c ? reject(new Error("Не удалось создать тестовое видео")) : resolve());
+  });
+  const app = await launch(dir, 9359);
+  try {
+    assert.ok(await app.waitFor('document.getElementById("appVersion").textContent.includes("0.")'));
+    const inspect = async () => {
+      await app.evaluate(`void import("./app.js").then(m => m.scanFiles([${JSON.stringify(folder)}]))`);
+      assert.ok(await app.waitFor('Boolean(document.querySelector(".review-mode"))', 5000));
+    };
+    await inspect();
+    assert.equal(await app.evaluate('document.querySelector(".review-item select").value'), "1");
+    await app.evaluate('document.querySelector("#askBtns button:last-child").click()');
+    assert.ok(await app.waitFor('document.getElementById("askModal").hidden'));
+    assert.equal(await app.evaluate("window.api.listJobs().then(list => list.length)"), 0);
+    await inspect();
+    await app.evaluate(`(() => {
+      const mode = document.querySelector(".review-mode");
+      mode.value = "renew";
+      mode.dispatchEvent(new Event("change"));
+      document.querySelector("#askBtns button").click();
+    })()`);
+    assert.ok(await app.waitFor('Boolean(document.querySelector(".job .audio-source"))', 5000));
+    assert.deepEqual(await app.evaluate('window.api.listJobs().then(([j]) => [j.state, j.track, j.renew[0].dub, j.save.saveVideo])'),
+      ["idle", 1, 0, true]);
+    assert.equal(await app.evaluate('document.querySelector(".audio-source select").options[0].disabled'), true);
+    for (const name of ["two [RU].mp4", "three [RU].mp4"]) copyFileSync(dub, path.join(folder, name));
+    await inspect();
+    assert.deepEqual(await app.evaluate('Array.from(document.querySelectorAll(".review-mode"), el => el.value)'), ["skip", "skip"]);
+    await app.evaluate('document.querySelector(".review-actions button").click()');
+    assert.deepEqual(await app.evaluate('Array.from(document.querySelectorAll(".review-mode"), el => el.value)'), ["renew", "renew"]);
+    await app.evaluate('document.querySelector("#askBtns button").click()');
+    assert.ok(await app.waitFor('document.querySelectorAll(".job .audio-source").length === 3', 5000));
+    assert.equal(await app.evaluate('window.api.listJobs().then(list => list.every(j => j.state === "idle" && j.renew.length === 1))'), true);
+    assert.ok(await app.close());
+    const [saved] = JSON.parse(readFileSync(path.join(profile, "queue.json"), "utf8")).jobs;
+    assert.equal(saved.track, 1);
+    assert.equal(saved.renew[0].file, dub);
   } finally { app.kill(); }
 });
 

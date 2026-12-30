@@ -235,6 +235,11 @@ $("loginCancel").onclick = () => {
 };
 
 // ---------- добавление видео ----------
+let scanning = false;
+api.on("jobs:scanning", ({ done, total }) => {
+  $("scanText").textContent = `Проверяем дорожки · ${done} из ${total}`;
+});
+$("stopScan").onclick = () => api.stopScan();
 export async function addFiles(paths) {
   if (!paths.length) return;
   await accountReady;
@@ -247,7 +252,124 @@ export async function addFiles(paths) {
     openCloud(); // сначала — вход в выбранное облако (или выбор другого)
     return;
   }
-  const { added, note, error, duplicateIds } = await api.addJobs(paths);
+  await scanFiles(paths);
+}
+
+const basename = file => file.split(/[\\/]/).pop();
+function trackSelect(review, selected) {
+  const select = document.createElement("select");
+  select.setAttribute("aria-label", "Какую дорожку переводить");
+  review.tracks.forEach((t, i) => {
+    const title = [`№${i + 1}`, t.title, t.lang !== "und" && t.lang.toUpperCase(), t.codec.toUpperCase(),
+      `${t.channels} кан.`].filter(Boolean).join(" · ");
+    select.add(new Option(title, String(i)));
+  });
+  select.value = String(selected);
+  return select;
+}
+
+async function reviewImports({ review, count }) {
+  const list = document.createElement("div");
+  list.className = "review-list";
+  const actions = document.createElement("div");
+  actions.className = "review-actions";
+  const rowsInBatch = count > 1;
+  const rows = review.map(item => {
+    const row = document.createElement("div");
+    row.className = "review-item";
+    row.innerHTML = `<strong></strong><small class="review-tags"></small><div class="review-selects">
+      <label>Какую дорожку переводить</label><label>Что сделать<select class="review-mode">
+      <option value="copy">Сохранить отдельно</option><option value="renew">Заменить перевод</option>
+      <option value="skip">Пропустить</option></select></label></div><small class="review-detail"></small>`;
+    const name = row.querySelector("strong");
+    name.textContent = basename(item.file);
+    name.title = item.file;
+    row.querySelector(".review-tags").textContent = item.labels.join(" · ");
+    const track = trackSelect(item, item.track);
+    if (!item.tracks.length) track.add(new Option("Не удалось прочитать звук", "0"));
+    row.querySelector("label").append(track);
+    const mode = row.querySelector(".review-mode");
+    const detail = row.querySelector(".review-detail");
+    if (item.translated && rowsInBatch) mode.value = "skip";
+    const embedded = item.targets.find(t => t.embedded);
+    const dub = trackSelect(item, embedded?.dub ?? -1);
+    if (embedded) {
+      dub.setAttribute("aria-label", "Какую дорожку заменить");
+      dub.add(new Option("Не заменять встроенный звук", "-1"), 0);
+      dub.value = String(embedded.dub);
+      const label = document.createElement("label");
+      label.className = "replace-stream";
+      label.append("При замене обновить", dub);
+      detail.before(label);
+    }
+    const update = () => {
+      if (embedded) {
+        for (const opt of dub.options) opt.disabled = opt.value === track.value;
+        if (dub.value === track.value) dub.value = "-1";
+      }
+      const targets = item.targets.filter(t => !t.embedded || Number(dub.value) >= 0);
+      mode.options[1].disabled = !targets.length;
+      if (!targets.length && mode.value === "renew") mode.value = "copy";
+      track.disabled = mode.value === "skip" || item.tracks.length < 2;
+      detail.textContent = mode.value === "skip" ? "Не добавлять в очередь" : mode.value === "renew"
+        ? "Замена · " + targets.map(t => t.embedded ? `дорожка №${Number(dub.value) + 1} в этом видео` : basename(t.file)).join(", ")
+        : !item.tracks.length ? "Проверьте файл. Замена недоступна."
+        : item.tracks.length === 1 && (item.tagged || !item.targets.length)
+          ? "В видео одна дорожка. Если голос уже сведён с оригиналом, разделить их нельзя."
+          : !targets.length && embedded ? "Для замены укажите отдельную дорожку со старым переводом."
+          : !targets.length && item.translated ? "Не нашли однозначного совпадения. Старые файлы останутся на месте."
+          : "Старые файлы останутся на месте.";
+      detail.title = targets.map(t => t.file).join("\n");
+    };
+    track.onchange = mode.onchange = update;
+    dub.onchange = () => { if (mode.value === "skip") mode.value = "copy"; update(); };
+    update();
+    list.append(row);
+    return { mode, track, dub, update };
+  });
+  if (rows.length > 1) {
+    actions.textContent = "Для всех";
+    for (const [label, value] of [["Заменить, где возможно", "renew"], ["Отдельно", "copy"], ["Пропустить", "skip"]]) {
+      const button = document.createElement("button");
+      button.className = "btn btn-small btn-ghost";
+      button.textContent = label;
+      button.onclick = () => {
+        for (const r of rows) {
+          r.mode.value = value === "renew" && r.mode.options[1].disabled ? "skip" : value;
+          r.update();
+        }
+      };
+      actions.append(button);
+    }
+  }
+  const ok = await askUser({
+    title: "Дорожки и повторный перевод",
+    text: `Проверьте выбор для ${review.length} из ${count} видео. Эти видео будут ждать старта. `
+      + "При замене прежняя версия уйдёт в Корзину только после проверки новой.",
+    extra: [actions, list],
+    buttons: [{ label: "Добавить в очередь", value: true }, { label: "Отмена", kind: "ghost", value: false }],
+  });
+  return ok ? rows.map(r => ({ mode: r.mode.value, track: Number(r.track.value), dub: Number(r.dub.value) })) : null;
+}
+
+export async function scanFiles(paths) {
+  if (scanning) return showAddNote("Дождитесь окончания проверки или отмените её.", true);
+  scanning = true;
+  $("scanStatus").hidden = false;
+  $("scanText").textContent = "Ищем видео и звуковые дорожки…";
+  let result;
+  try {
+    result = await api.addJobs(paths);
+    $("scanStatus").hidden = true;
+    if (result.review) result = await api.confirmJobs(result.id, await reviewImports(result));
+  } catch {
+    return showAddNote("Не удалось проверить видео. Проверьте доступ к файлам.", true);
+  } finally {
+    scanning = false;
+    $("scanStatus").hidden = true;
+  }
+  if (result.cancelled) return;
+  const { added, note, error, duplicateIds } = result;
   for (const job of added) createCard(job);
   updateCount();
   showDuplicates(duplicateIds);
@@ -385,6 +507,30 @@ function createCard(job) {
     refreshActions(card);
   };
   node.querySelector(".job-folder").onclick = () => api.showSource(card.id);
+  if (job.review) {
+    const row = document.createElement("div");
+    row.className = "audio-source";
+    for (const text of job.review.labels) {
+      const tag = document.createElement("span");
+      tag.className = "track-tag";
+      tag.textContent = text;
+      row.append(tag);
+    }
+    if (job.review.tracks.length > 1) {
+      const select = trackSelect(job.review, job.track);
+      for (const t of job.renew ?? []) if (t.embedded) select.options[t.dub].disabled = true;
+      select.onchange = async () => {
+        const accepted = await api.setJobTrack(card.id, Number(select.value));
+        select.value = String(accepted);
+      };
+      card.trackSelect = select;
+      row.append("Переводить", select);
+    }
+    card.renew = job.renew;
+    card.renewLabel = document.createElement("span");
+    row.append(card.renewLabel);
+    node.querySelector(".job-controls").after(row);
+  }
   setupSave(card, job.save ?? null);
   node.querySelector(".job-cancel").onclick = () => api.cancelJob(card.id);
   node.querySelector(".job-start").onclick = () => api.startJob(card.id);
@@ -412,6 +558,7 @@ function createCard(job) {
 
 function setState(card, state) {
   card.state = state;
+  if (card.trackSelect) card.trackSelect.disabled = state !== "idle";
   card.node.dataset.state = state;
   const badge = card.node.querySelector(".badge");
   badge.textContent = STATE_LABEL[state] ?? state;
@@ -611,7 +758,12 @@ function lockSave(card) {
   const saving = card.state === "running" && (save.classList.contains("active") || save.classList.contains("done"));
   const s = effectiveSave(card);
   for (const b of card.saveEls.opts) b.disabled = saving || (b.dataset.key === "embedSubs" && !s.saveVideo);
-  card.saveEls.format.disabled = saving || !s.saveVideo;
+  if (card.renewLabel) {
+    const active = card.renew?.filter(t => s[t.kind]) ?? [];
+    card.renewLabel.textContent = active.length ? "Замена после проверки" : "";
+    card.renewLabel.title = active.map(t => t.file).join("\n");
+  }
+  card.saveEls.format.disabled = saving || !s.saveVideo || Boolean(card.renew?.some(t => t.kind === "saveVideo"));
   card.saveEls.reset.disabled = saving;
   card.saveEls.row.title = saving ? "Видео уже сохраняется — поменять можно будет после, для «Пересобрать видео»" : "";
 }
@@ -762,6 +914,7 @@ function applyUpdate(card, u) {
     updateSize(card, u.bytes);
     updateCount();
   }
+  if (u.renew) card.renew = u.renew;
   if (u.reset) resetSteps(card);
   if (u.voiceUsed !== undefined) card.voiceUsed = u.voiceUsed;
   if (u.langUsed !== undefined) card.langUsed = u.langUsed;
@@ -945,16 +1098,18 @@ $("testNotification").onclick = async () => {
  * buttons: [{ label, value, kind: "danger" | "primary" | "ghost" }]; Esc и клик мимо — null.
  */
 let dismissQuestion = null;
-function askUser({ title, text, buttons }) {
+function askUser({ title, text, buttons, extra = [] }) {
   dismissQuestion?.();
   const modal = $("askModal");
   $("askTitle").textContent = title;
   $("askText").textContent = text;
   const box = $("askBtns");
   box.replaceChildren();
+  box.before(...extra);
   return new Promise((resolve) => {
     const finish = (value) => {
       dismissQuestion = null;
+      for (const element of extra) element.remove();
       modal.hidden = true;
       document.removeEventListener("keydown", onKey);
       modal.onclick = null;

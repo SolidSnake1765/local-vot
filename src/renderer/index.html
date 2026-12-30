@@ -46,7 +46,7 @@
       </button>
       <div class="add-row">
         <button class="btn btn-small btn-ghost" id="pickVideoFolder" type="button">Добавить папку…</button>
-        <span class="muted small" id="addNote">Все видео папки и вложенных папок, кроме уже переведённых</span>
+        <span class="muted small" id="addNote">Проверим вложенные папки и предложим обновить найденные переводы</span>
       </div>
 
       <!-- шапка очереди: при прокрутке длинного списка остаётся видна (счётчик, кнопки, полоса) -->
@@ -55,6 +55,9 @@
       <div class="quick-add">
         <button type="button" class="dropzone" id="quickDrop"><span class="dz-icon" aria-hidden="true">＋</span>Перетащите видео сюда</button>
         <button type="button" class="btn btn-small btn-ghost" id="quickFolder">Добавить папку…</button>
+      </div>
+      <div id="scanStatus" hidden><span class="spinner"></span><span id="scanText" role="status"></span>
+        <button id="stopScan" type="button" class="btn btn-small btn-quiet">Отменить</button>
       </div>
       <div class="jobs-head">
         <h2>Очередь</h2>

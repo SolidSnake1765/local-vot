@@ -57,7 +57,7 @@ add a video, press "Start", get the translated video.
 - **9 source languages** with auto-detection — English, German, French, Spanish, Italian, Japanese,
   Chinese, Korean, Arabic. The app warns you if the language is set wrong.
 - **No censorship** — translates any video.
-- **Queue** — add whole folders, reorder by drag-and-drop, press "Start all". Already translated videos are skipped.
+- **Queue** — add whole folders, reorder by drag-and-drop, press "Start all". A compact drop area and folder picker stay visible as you scroll.
   Video thumbnails like in Windows Explorer and a "Show in folder" button; progress counter and overall bar (stays
   visible while you scroll the list), "Cancel all", "Clear".
   The list can be **kept between launches** — unfinished videos continue by themselves; the app can **shut down
@@ -65,6 +65,13 @@ add a video, press "Start", get the translated video.
   When a file is already listed, use "Show" to jump to it or "Next" to step through multiple matches.
   Cards show source and output sizes. The header shows the combined size of all source files
   and the size of those still waiting or in progress.
+- **Retranslation.** Local VOT checks embedded audio and matching sidecars such as `Film [RU].m4a`
+  or `Film.rus.m4a`. Choose the source track and replace the old translation, save separately or skip.
+  Apply an action to a whole folder or review individual videos. Reviewed items wait for a manual start.
+  MP4, MKV, MOV and M4V files with one video stream support replacing a separate embedded dub.
+  A single mixed track cannot be separated into the original and the dub.
+  The old version moves to the Recycle Bin only after validation. If safe replacement is unavailable,
+  both versions stay on disk.
 - **Pause the queue.** Active videos finish while the rest wait for you to resume.
   Pausing turns off automatic shutdown. If you keep the queue between launches, it stays paused.
 - **1 to 15 simultaneous translations.** Change the limit without interrupting active jobs.

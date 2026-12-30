@@ -145,14 +145,18 @@ export async function probe(file, signal, timeout = 60_000, track = 0) {
   const streams = info.split(/(?=^[ \t]*Stream #0:\d+)/m).slice(1);
   const seen = new Set();
   const tracks = [];
-  let videos = 0, extra = 0, subtitles = 0;
+  let videos = 0, extra = 0, subtitles = 0, ruSub = -1;
   for (const stream of streams) {
     const line = stream.split("\n", 1)[0];
     const id = /Stream #0:(\d+)/.exec(line)?.[1];
     if (seen.has(id)) continue;
     seen.add(id);
     if (line.includes(": Video:")) { videos++; continue; }
-    if (line.includes(": Subtitle:")) { subtitles++; continue; }
+    if (line.includes(": Subtitle:")) {
+      if (/\((rus|ru)\): Subtitle:/i.test(line) && ruSub < 0) ruSub = subtitles;
+      subtitles++;
+      continue;
+    }
     if (!line.includes(": Audio:")) { extra++; continue; }
     const layout = /\b(mono|stereo|5\.1|7\.1|(\d+) channels)\b/.exec(line);
     const title = /^[ \t]*(?:title|name)[ \t]*:[ \t]*(.+)$/im.exec(stream)?.[1]
@@ -171,7 +175,7 @@ export async function probe(file, signal, timeout = 60_000, track = 0) {
   const { codec, kbps, channels, copyable } = tracks[track];
   return {
     duration: +m[1] * 3600 + +m[2] * 60 + +m[3],
-    tracks, videos, extra, subtitles,
+    tracks, videos, extra, subtitles, ruSub,
     audioCodec: codec, audio: { codec, kbps, channels }, audioCopyable: copyable,
     start: Number(/Duration: [^\n]*?start: (-?\d+(?:\.\d+)?)/.exec(info)?.[1] ?? 0),
   };
@@ -714,6 +718,23 @@ async function withFilterScript(filter, run) {
   } finally {
     dropTemp(script);
   }
+}
+
+// Для замены звука в самом исходнике копируем остальные потоки в прежнем порядке.
+// Неподдерживаемые потоки должны вызвать ошибку, а не незаметно пропасть.
+export async function replaceDub(video, mixed, subs, out, info, dub, plan, onProgress, signal) {
+  const withSubs = Boolean(subs && plan.subs);
+  const maps = ["-map", "0:v"];
+  for (let i = 0; i < info.tracks.length; i++) maps.push("-map", i === dub ? "1:a:0" : `0:a:${i}`);
+  for (let i = 0; i < info.subtitles; i++) maps.push("-map", withSubs && i === info.ruSub ? "2:s:0" : `0:s:${i}`);
+  if (withSubs && info.ruSub < 0) maps.push("-map", "2:s:0");
+  const sub = info.ruSub >= 0 ? info.ruSub : info.subtitles;
+  await ffmpeg(["-v", "error", "-stats", "-i", video, "-i", mixed, ...(withSubs ? ["-i", subs] : []),
+    ...maps, "-map", "0:t?", "-map", "0:d?", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy",
+    `-metadata:s:a:${dub}`, "language=rus", `-metadata:s:a:${dub}`, "title=Перевод",
+    `-metadata:s:a:${dub}`, "handler_name=Перевод",
+    ...(withSubs ? [`-c:s:${sub}`, plan.subs, `-metadata:s:s:${sub}`, "language=rus"] : []),
+    "-f", plan.format, out], { duration: info.duration, onProgress, signal });
 }
 
 /**
