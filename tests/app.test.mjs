@@ -325,6 +325,50 @@ test("Пауза держит очередь при смене лимита, д�
   } finally { app.kill(); }
 });
 
+test("Повторы в папке и при выборе нескольких видео — панель, переходы и удаление", { skip, timeout: 60000 }, async () => {
+  const dir = path.join(base, "duplicates");
+  const profile = path.join(dir, "profile");
+  const folder = path.join(dir, "clips");
+  mkdirSync(profile, { recursive: true });
+  mkdirSync(folder);
+  const jobs = Array.from({ length: 32 }, (_, i) => {
+    const name = `clip-${i}.mp4`;
+    const file = path.join(folder, name);
+    copyFileSync(video, file);
+    return { id: id(i), name, file, state: "idle", outputs: [] };
+  });
+  copyFileSync(voice, path.join(folder, "clip-1 [RU].m4a"));
+  writeFileSync(path.join(profile, "queue.json"), JSON.stringify({ version: 1, jobs, order: jobs.map(j => j.id) }));
+  writeFileSync(path.join(profile, "settings.json"), JSON.stringify({ keepQueue: true, autoStart: false }));
+  const app = await launch(dir, 9358);
+  try {
+    assert.ok(await app.waitFor('document.querySelectorAll(".job").length === 32'));
+    const repeat = await app.evaluate(`window.api.addJobs([${JSON.stringify(folder)}])`);
+    assert.equal(repeat.added.length, 0);
+    assert.equal(new Set(repeat.duplicateIds).size, 32);
+    const paths = [jobs[25].file.toUpperCase(), jobs[2].file, jobs[25].file];
+    const click = (id) => app.evaluate(`document.getElementById("${id}").click()`);
+    await app.evaluate(`import("./app.js").then(m => m.addFiles(${JSON.stringify(paths)}))`);
+    assert.match(await app.evaluate('document.getElementById("duplicateCount").textContent'), /1 из 2/);
+    await click("findDuplicate");
+    assert.ok(await app.waitFor(`document.querySelector(".located")?.dataset.id === "${id(25)}" &&
+      document.querySelector(".located").getBoundingClientRect().top >= document.getElementById("queueBar").getBoundingClientRect().bottom - 1 &&
+      document.querySelector(".located").getBoundingClientRect().top < innerHeight`));
+    await click("findDuplicate");
+    assert.equal(await app.evaluate('document.querySelector(".located")?.dataset.id'), id(2));
+    await app.evaluate('document.querySelector(".located .job-drop").click()');
+    assert.ok(await app.waitFor('document.getElementById("duplicateCount").textContent === "Видео уже в очереди"'));
+    await click("dismissDuplicates");
+    assert.equal(await app.evaluate('document.getElementById("duplicates").hidden'), true);
+    const other = path.join(dir, jobs[1].name);
+    copyFileSync(video, other);
+    const mixed = await app.evaluate(`window.api.addJobs(${JSON.stringify([jobs[1].file, other, other])})`);
+    assert.equal(mixed.added.length, 1);
+    assert.deepEqual(mixed.duplicateIds, [jobs[1].id, mixed.added[0].id]);
+    assert.ok(await app.close());
+  } finally { app.kill(); }
+});
+
 test.after(async () => {
   await sleep(500);
   rmSync(base, { recursive: true, force: true, maxRetries: 5 });

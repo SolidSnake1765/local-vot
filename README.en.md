@@ -62,6 +62,7 @@ add a video, press "Start", get the translated video.
   visible while you scroll the list), "Cancel all", "Clear".
   The list can be **kept between launches** — unfinished videos continue by themselves; the app can **shut down
   the PC when the queue is done**.
+  When a file is already listed, use "Show" to jump to it or "Next" to step through multiple matches.
   Cards show source and output sizes. The header shows the combined size of all source files
   and the size of those still waiting or in progress.
 - **Pause the queue.** Active videos finish while the rest wait for you to resume.

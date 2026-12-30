@@ -229,15 +229,21 @@ $("loginCancel").onclick = () => {
 };
 
 // ---------- добавление видео ----------
-async function addFiles(paths) {
+export async function addFiles(paths) {
   if (!paths.length) return;
   if (!loggedIn) {
+    // Даже до входа можно найти уже добавленный файл в сохранённой очереди.
+    const known = new Map([...cards.values()].map(c => [c.file.toLowerCase(), c.id]));
+    const hits = paths.map(p => known.get(p.toLowerCase())).filter(Boolean);
+    showDuplicates([...new Set(hits)]);
+    if (hits.length === paths.length) return;
     openCloud(); // сначала — вход в выбранное облако (или выбор другого)
     return;
   }
-  const { added, note, error } = await api.addJobs(paths);
+  const { added, note, error, duplicateIds } = await api.addJobs(paths);
   for (const job of added) createCard(job);
   updateCount();
+  showDuplicates(duplicateIds);
   showAddNote(error || note, Boolean(error));
   // новые видео встают в конец списка — показываем их, чтобы не искать
   const fresh = added.map((j) => cards.get(j.id)?.node).filter(Boolean);
@@ -247,6 +253,43 @@ async function addFiles(paths) {
     setTimeout(() => node.classList.remove("fresh"), 1800);
   }
 }
+
+// Панель остаётся видна даже в середине большой очереди. Ищем по id, а не по позиции после сортировки.
+let duplicateIds = [];
+let duplicateIndex = 0;
+let located, highlightTimer;
+function showDuplicates(ids) {
+  duplicateIds = ids.filter(id => cards.has(id));
+  duplicateIndex = 0;
+  located?.classList.remove("located");
+  located = null;
+  $("duplicates").hidden = !duplicateIds.length;
+  if (!duplicateIds.length) return;
+  $("findDuplicate").textContent = "Показать";
+  displayDuplicate();
+  $("duplicates").scrollIntoView({ block: "nearest", behavior: "instant" });
+}
+function displayDuplicate() {
+  const name = cards.get(duplicateIds[duplicateIndex]).node.querySelector(".job-name");
+  $("duplicateCount").textContent = duplicateIds.length > 1
+    ? `Уже в очереди · ${duplicateIndex + 1} из ${duplicateIds.length}` : "Видео уже в очереди";
+  $("duplicateName").textContent = name.textContent;
+  $("duplicateName").title = name.title;
+}
+$("dismissDuplicates").onclick = () => showDuplicates([]);
+$("findDuplicate").onclick = () => {
+  if (!duplicateIds.length) return;
+  if (located) duplicateIndex = (duplicateIndex + 1) % duplicateIds.length;
+  displayDuplicate();
+  if (duplicateIds.length > 1) $("findDuplicate").textContent = "Следующее";
+  located?.classList.remove("located");
+  located = cards.get(duplicateIds[duplicateIndex]).node;
+  located.classList.add("located");
+  located.style.scrollMarginTop = `${$("queueBar").offsetHeight + 10}px`;
+  located.scrollIntoView({ block: "start", behavior: "instant" });
+  clearTimeout(highlightTimer);
+  highlightTimer = setTimeout(() => located?.classList.remove("located"), 3000);
+};
 
 // итог добавления («пропущено: уже переведены…», «не подходит: …») — на время вместо подсказки
 const ADD_HINT = $("addNote").textContent;
@@ -305,7 +348,7 @@ function createCard(job) {
     steps[s.id] = li;
   }
   node.dataset.id = job.id;
-  const card = { id: job.id, node, steps, state: job.state, lively: job.lively, lang: job.lang,
+  const card = { id: job.id, file: job.file, node, steps, state: job.state, lively: job.lively, lang: job.lang,
     voiceUsed: job.voiceUsed ?? null, langUsed: job.langUsed ?? null };
 
   updateSize(card, job.bytes);
@@ -795,7 +838,9 @@ $("clearList").onclick = async () => {
     buttons,
   });
   if (!mode) return;
-  for (const id of await api.clearJobs(mode)) {
+  const removed = await api.clearJobs(mode);
+  if (removed.length) showDuplicates([]);
+  for (const id of removed) {
     const card = cards.get(id);
     if (card) dropCard(card);
   }
@@ -875,6 +920,7 @@ function dropCard(card) {
   visibleThumbs.unobserve(card.node);
   card.node.remove();
   cards.delete(card.id);
+  if (duplicateIds.includes(card.id)) showDuplicates(duplicateIds);
   $("emptyHint").hidden = cards.size > 0;
   updateCount();
 }

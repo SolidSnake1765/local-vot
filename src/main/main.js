@@ -596,6 +596,7 @@ async function addJobs(paths) {
   const rejected = []; // отдельные файлы, которые не видео (в папках прочие файлы просто не берём)
   const files = [];
   const sizes = new Map();
+  const skippedInFolders = [];
   // папка сохранения — один раз на всё добавление (в ней ищем уже готовые переводы)
   let outputFiles = null;
   for (const p of paths) {
@@ -612,8 +613,8 @@ async function addJobs(paths) {
     const found = all.filter(isVideo).sort((a, b) => a.localeCompare(b, "ru", { numeric: true }));
     if (!found.length) foldersEmpty++;
     for (const file of found) {
-      if (isOurOutput(file)) skipped.outputs++;
-      else if (alreadyTranslated(file, settings.outputDir, existing)) skipped.translated++;
+      if (isOurOutput(file)) skippedInFolders.push([file, "outputs"]);
+      else if (alreadyTranslated(file, settings.outputDir, existing)) skippedInFolders.push([file, "translated"]);
       else files.push(file);
     }
   }
@@ -623,15 +624,21 @@ async function addJobs(paths) {
   }
   // что уже в списке — после всех ожиданий: пока читались папки, могли добавить что-то ещё (вторую папку);
   // дальше до конца функции ожиданий нет, так что одно видео дважды не попадёт
-  const inList = new Set([...jobs.values()].map((j) => path.resolve(j.file).toLowerCase()));
+  const fileKey = (file) => path.resolve(file).toLowerCase();
+  const inList = new Map([...jobs.values()].map((j) => [fileKey(j.file), j.id]));
+  const duplicates = new Set();
+  for (const [file, reason] of skippedInFolders) {
+    const id = inList.get(fileKey(file));
+    if (id) duplicates.add(id);
+    else skipped[reason]++;
+  }
   const added = [];
   for (const file of files) {
-    const key = path.resolve(file).toLowerCase();
+    const key = fileKey(file);
     if (inList.has(key)) {
-      skipped.inList++;
+      duplicates.add(inList.get(key));
       continue;
     }
-    inList.add(key);
     // без «Запускать сразу» видео ждёт кнопки «Старт» / «Запустить все» — можно расставить порядок
     const no = ++jobCounter;
     hideVideo(file, no);
@@ -640,6 +647,7 @@ async function addJobs(paths) {
     log.info(`видео #${no}`, `добавлено: ${path.extname(file).slice(1).toUpperCase()}, ${size}`);
     const job = { id: randomUUID(), no, file, bytes, name: path.basename(file), state: settings.autoStart ? "queued" : "idle",
       controller: new AbortController(), lively, lang, diskPath: null, duration: null, voiceUsed: null, langUsed: null };
+    inList.set(key, job.id);
     jobs.set(job.id, job);
     order.push(job.id);
     if (settings.autoStart) queue.push(job);
@@ -647,6 +655,7 @@ async function addJobs(paths) {
   }
   pump();
   schedulePersist();
+  skipped.inList = duplicates.size;
   const note = [];
   if (skipped.translated) note.push(`уже переведены: ${skipped.translated}`);
   if (skipped.inList) note.push(`уже в списке: ${skipped.inList}`);
@@ -665,7 +674,7 @@ async function addJobs(paths) {
     log.info("очередь", `пропущено: уже переведены ${skipped.translated}, уже в списке ${skipped.inList}, `
       + `наши файлы ${skipped.outputs}, не видео ${rejected.length}`);
   }
-  return { added, note: text, error };
+  return { added, note: text, error, duplicateIds: [...duplicates] };
 }
 
 // ---------- предпрослушивание ----------

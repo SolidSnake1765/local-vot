@@ -68,6 +68,11 @@
           <button class="btn btn-small start-all" id="startAll" type="button" hidden>▶ Запустить все</button>
         </div>
       </div>
+      <div id="duplicates" hidden>
+        <div role="status"><strong id="duplicateCount"></strong><span id="duplicateName"></span></div>
+        <button id="findDuplicate" class="btn btn-small btn-quiet" type="button">Показать</button>
+        <button id="dismissDuplicates" class="btn btn-small btn-quiet" type="button" aria-label="Скрыть уведомление">×</button>
+      </div>
       <div id="queueSize" class="muted small" hidden></div>
       <div id="pauseStatus" role="status" hidden></div>
       <div class="queue-progress" id="queueProgress" hidden>

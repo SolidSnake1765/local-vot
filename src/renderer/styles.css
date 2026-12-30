@@ -519,6 +519,15 @@ option { background: var(--surface); }
 .qs-chip.wait { color: #b9a6ff; background: rgba(159, 123, 255, .1); }
 .qs-chip.idle { color: var(--warn); background: rgba(255, 196, 102, .09); }
 .qs-chip.err { color: var(--err); background: rgba(255, 122, 138, .1); }
+#duplicates {
+  display: flex; gap: 6px; align-items: center; padding: 7px 9px 7px 12px; margin: 6px 0;
+  border: 1px solid #7ee0ff42; border-radius: 10px; background: #17273c; font-size: 13px;
+}
+#duplicates > div { flex: 1; min-width: 0; }
+#duplicateCount { color: var(--accent); }
+#duplicateName { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#dismissDuplicates { font-size: 18px; padding: 2px 8px; }
+.job.located { outline: 2px solid var(--accent); outline-offset: 3px; }
 #pauseStatus { color: var(--accent, #bba2ff); margin: 4px 0 8px; font-size: 13px; }
 .start-later, .paused .start-now { display: none; }
 .paused .start-later { display: inline; }
