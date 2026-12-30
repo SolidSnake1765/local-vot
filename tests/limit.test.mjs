@@ -1,7 +1,7 @@
 // Очередь к диску (workPool) и простой ограничитель (limiter).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { limiter, parallelJobsLimit, workPool } from "../src/main/limit.js";
+import { mediaBudget, limiter, parallelJobsLimit, workPool } from "../src/main/limit.js";
 
 /** Как в pipeline.js: при n ≥ 2 — до n копий и до n сборок независимо, при 1 — всё по одному, копия раньше. */
 const diskPool = (getN) => workPool((kind, busy) => {
@@ -76,4 +76,24 @@ test("limiter: не больше n сразу, по приоритету", async
 
 test("Пределы 1–15 для переводов, копий и сборок", () => {
   assert.deepEqual([0, NaN, 1, 7, 8, 14.8, "15", 99].map(parallelJobsLimit), [1, 1, 1, 7, 8, 14, 15, 15]);
+});
+
+test("Доступные места учитывают новые захваты сразу, ещё до выполнения промисов", async () => {
+  const pool = limiter(2);
+  const a = pool.acquire(), b = pool.acquire(), c = pool.acquire();
+  assert.equal(pool.available(), 0);
+  (await a)();
+  assert.equal(pool.available(), 0);
+  (await b)();
+  (await c)();
+  assert.equal(pool.available(), 2);
+});
+
+test("Обработка звука учитывает число ядер и дефицит памяти", () => {
+  const gb = 1024 ** 3;
+  assert.equal(mediaBudget(1, 2 * gb, 0), 1);
+  assert.equal(mediaBudget(4, 8 * gb, 4 * gb), 3);
+  assert.equal(mediaBudget(16, 8 * gb, gb), 3);
+  assert.equal(mediaBudget(24, 32 * gb, 16 * gb), 21);
+  assert.equal(mediaBudget(96, 128 * gb, 90 * gb), 24);
 });

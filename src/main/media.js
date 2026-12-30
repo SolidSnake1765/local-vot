@@ -2,7 +2,7 @@
 import { spawn as spawnProcess } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync } from "node:fs";
 import { setMaxListeners } from "node:events";
-import { limiter } from "./limit.js";
+import { limiter, mediaBudget } from "./limit.js";
 import { open, readFile, rm, writeFile } from "node:fs/promises";
 import os, { tmpdir } from "node:os";
 import path from "node:path";
@@ -336,18 +336,15 @@ const FRAME = 1024;
 const CHUNK_PAD = 64;
 const PARALLEL_MIN_SEC = 180; // короче — одним процессом: выигрыш меньше, чем запуск десятка ffmpeg
 const CORES = Math.max(1, os.availableParallelism?.() ?? os.cpus().length);
-// Все копии и сборки делят один бюджет. На слабом ПК кодируем последовательно.
-const budget = Math.max(1, Math.min(24, CORES - Math.ceil(CORES / 8), Math.floor(os.totalmem() / 1024 ** 3 * 1.5)));
-const encoders = limiter(budget);
-let activeEncoders = 0;
-async function withEncoder(signal, run) {
-  const release = await encoders.acquire(signal);
-  activeEncoders++;
+// Кодирование и анализ звука делят один бюджет. На слабом ПК кодируем последовательно.
+const budget = mediaBudget(CORES, os.totalmem(), os.freemem());
+const audioSlots = limiter(budget);
+async function withAudioSlot(signal, run) {
+  const release = await audioSlots.acquire(signal);
   try {
     signal?.throwIfAborted();
     return await run();
   } finally {
-    activeEncoders--;
     release();
   }
 }
@@ -415,9 +412,9 @@ async function encodeAac(inputs, graph, out, { kbps, fast = false, single = fals
   // Общий предел для всех видео, даже если одновременно разрешены 15 копий и 15 сборок.
   signal?.throwIfAborted();
   // На коротком ролике запуск дополнительных процессов дороже выигрыша.
-  const n = single ? 1 : Math.min(16, Math.floor(duration / 22), budget - activeEncoders);
+  const n = single ? 1 : Math.min(16, Math.floor(duration / 22), audioSlots.available());
   if (!(duration >= PARALLEL_MIN_SEC) || n < 2) {
-    await withEncoder(signal, () => withFilterScript(graph, (script) => ffmpeg(["-v", "error", "-stats", ...inputs, FILTER_SCRIPT_FLAG, script,
+    await withAudioSlot(signal, () => withFilterScript(graph, (script) => ffmpeg(["-v", "error", "-stats", ...inputs, FILTER_SCRIPT_FLAG, script,
       ...(picture ? ["-i", picture, "-map", "1:v", "-c:v", "copy"] : []),
       "-map", "[mix]", ...codec, "-movflags", "+faststart", ...after, out], { duration, onProgress, signal })));
     return;
@@ -445,7 +442,7 @@ async function encodeAac(inputs, graph, out, { kbps, fast = false, single = fals
       const trim = `atrim=start_sample=${a * FRAME}${b === null ? "" : `:end_sample=${b * FRAME}`},asetpts=N/SR/TB`;
       const len = ((b ?? Math.ceil((duration * RATE) / FRAME)) - a) * FRAME / RATE;
       try {
-        await withEncoder(stop.signal, () => withFilterScript(`${graph.slice(0, -"[mix]".length)},${trim}[mix]`, (script) => ffmpeg([
+        await withAudioSlot(stop.signal, () => withFilterScript(`${graph.slice(0, -"[mix]".length)},${trim}[mix]`, (script) => ffmpeg([
           "-v", "error", "-stats", ...inputs, FILTER_SCRIPT_FLAG, script, "-map", "[mix]", ...codec, "-f", "adts", files[i],
         ], { duration: len, onProgress: (p) => { done[i] = p; report(); }, signal: stop.signal })));
         done[i] = 1;
@@ -481,40 +478,21 @@ async function encodeAac(inputs, graph, out, { kbps, fast = false, single = fals
 }
 
 /**
- * Громкость звука по EBU R128 (integrated loudness, LUFS). Тишина в расчёт не входит (гейтинг),
- * поэтому у дорожки перевода меряется громкость самой речи. null — если измерить не вышло.
- */
-export async function measureLoudness(file, signal) {
-  signal?.throwIfAborted();
-  const log = await new Promise((resolve) => {
-    const p = spawn(FFMPEG, ["-hide_banner", "-nostdin", "-i", file, "-map", "0:a:0", "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
-      { windowsHide: true });
-    let e = "";
-    const onAbort = () => p.kill();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    p.stderr.on("data", (d) => { e = (e + d).slice(-8000); });
-    p.on("error", () => resolve(""));
-    p.on("close", () => { signal?.removeEventListener("abort", onAbort); resolve(e); });
-  });
-  signal?.throwIfAborted();
-  const m = [...log.matchAll(/I:\s+(-?\d+(?:\.\d+)?) LUFS/g)].at(-1);
-  const lufs = m ? Number(m[1]) : NaN;
-  return Number.isFinite(lufs) && lufs > -60 ? lufs : null; // -70 — это тишина
-}
-
-/**
  * Громкость звука во времени (EBU R128): общая громкость (integrated, LUFS) и мгновенная громкость
  * (окно 400 мс) каждые PROFILE_STEP секунд — по ней потом считается, насколько громок оригинал именно
  * там, где звучит перевод (loudnessDuring). Один проход ffmpeg, как и для общей громкости.
  * @returns { integrated, step, m: Float32Array } или null — если измерить не вышло
  */
 const PROFILE_STEP = 0.2; // = 2 значения ebur128 (он пишет каждые 0,1 с)
-export async function loudnessProfile(file, signal) {
+export function loudnessProfile(file, signal) {
+  return withAudioSlot(signal, () => readProfile(file, signal));
+}
+async function readProfile(file, signal) {
   signal?.throwIfAborted();
   const values = [];
   let integrated = NaN;
   await new Promise((resolve) => {
-    const p = spawn(FFMPEG, ["-hide_banner", "-nostdin", "-nostats", "-i", file, "-map", "0:a:0",
+    const p = spawn(FFMPEG, ["-hide_banner", "-nostdin", "-nostats", "-filter_threads", "1", "-i", file, "-map", "0:a:0",
       "-af", "ebur128=framelog=info", "-f", "null", "-"], { windowsHide: true });
     const onAbort = () => p.kill();
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -564,48 +542,53 @@ export function loudnessDuring(profile, segments) {
   return loud.length ? mean(loud) : null;
 }
 
-/**
- * Где в дорожке перевода звучит речь: [[начало, конец], ...] в секундах.
- * Ищем тишину (silencedetect) и берём промежутки между ней.
- */
-export async function speechSegments(voice, signal) {
-  signal?.throwIfAborted();
-  const log = await new Promise((resolve, reject) => {
-    const p = spawn(FFMPEG, ["-hide_banner", "-nostdin", "-i", voice, "-af", "silencedetect=noise=-35dB:d=0.35", "-f", "null", "-"],
-      { windowsHide: true });
-    let e = "";
+// Читаем звук один раз. До ebur128 ставим silencedetect, он пропускает исходные сэмплы без изменений.
+// Из stderr сразу извлекаем границы фраз и итог LUFS, не храним весь вывод для длинных файлов.
+export function analyzeVoice(voice, signal) {
+  return withAudioSlot(signal, () => new Promise((resolve, reject) => {
+    const p = spawn(FFMPEG, ["-hide_banner", "-nostdin", "-nostats", "-filter_threads", "1",
+      "-i", voice, "-map", "0:a:0", "-af", "silencedetect=noise=-35dB:d=0.35,ebur128=framelog=quiet",
+      "-f", "null", "-"], { windowsHide: true });
     const onAbort = () => p.kill();
     signal?.addEventListener("abort", onAbort, { once: true });
-    p.stderr.on("data", (d) => { e += d; });
-    p.on("error", reject);
-    p.on("close", () => {
-      signal?.removeEventListener("abort", onAbort);
-      if (signal?.aborted) reject(new Error("Отменено"));
-      else resolve(e);
+    const segments = [];
+    let rest = "", end = Infinity, speechStart = 0, loudness = null;
+    const finishPhrase = (t) => {
+      if (speechStart === null || t - speechStart <= 0.1) return;
+      const last = segments.at(-1);
+      if (last && speechStart - last[1] < RAMP * 3) last[1] = t;
+      else segments.push([speechStart, t]);
+    };
+    const parse = (line) => {
+      const silence = /silence_(start|end): (-?\d+(?:\.\d+)?)/.exec(line);
+      if (silence) {
+        const t = Math.max(0, Number(silence[2]));
+        if (silence[1] === "start") {
+          finishPhrase(t);
+          speechStart = null;
+        } else speechStart = t;
+        return;
+      }
+      const total = /Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/.exec(line);
+      if (total) end = +total[1] * 3600 + +total[2] * 60 + +total[3];
+      const level = /^\s*I:\s+(-?\d+(?:\.\d+)?) LUFS/.exec(line);
+      if (level && Number(level[1]) > -60) loudness = Number(level[1]);
+    };
+    p.stderr.on("data", (chunk) => {
+      const lines = (rest + chunk).split("\n");
+      rest = lines.pop().slice(-2000);
+      for (const line of lines) parse(line);
     });
-  });
-  const total = /Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/.exec(log);
-  const end = total ? +total[1] * 3600 + +total[2] * 60 + +total[3] : Infinity;
-  const segments = [];
-  let speechStart = 0;
-  for (const m of log.matchAll(/silence_(start|end): (-?\d+(?:\.\d+)?)/g)) {
-    const t = Math.max(0, Number(m[2]));
-    if (m[1] === "start") {
-      if (t - speechStart > 0.1) segments.push([speechStart, t]);
-      speechStart = null;
-    } else {
-      speechStart = t;
-    }
-  }
-  if (speechStart !== null && end - speechStart > 0.1) segments.push([speechStart, end]);
-  // склеиваем фразы, между которыми меньше пары рамп: иначе оригинал «дышит» между словами
-  const merged = [];
-  for (const s of segments) {
-    const last = merged.at(-1);
-    if (last && s[0] - last[1] < RAMP * 3) last[1] = s[1];
-    else merged.push([...s]);
-  }
-  return merged;
+    p.on("error", reject);
+    p.on("close", (code) => {
+      signal?.removeEventListener("abort", onAbort);
+      if (signal?.aborted) return reject(new Error("Отменено"));
+      if (code !== 0) return reject(new Error("Не удалось прочитать звуковую дорожку перевода"));
+      parse(rest);
+      finishPhrase(end);
+      resolve({ loudness, segments });
+    });
+  }));
 }
 
 /**
@@ -616,7 +599,7 @@ function duckExpression(segments, level) {
   if (!segments.length) return "1";
   const r = RAMP.toFixed(2);
   const env = ([a, b]) => `clip((t-${(a - RAMP).toFixed(2)})/${r},0,1)*clip((${(b + RAMP).toFixed(2)}-t)/${r},0,1)`;
-  // Фразы идут по порядку и не перекрываются вместе с переходами (speechSegments оставляет между ними
+  // Фразы идут по порядку и не перекрываются вместе с переходами (analyzeVoice оставляет между ними
   // ≥ 3·RAMP), поэтому в каждый момент звучит не больше одной — ищем её делением пополам: ~10 проверок
   // на кадр вместо сотен слагаемых (на 40-мин видео сборка дорожки быстрее в разы, звук тот же).
   const pick = (lo, hi) => {
@@ -636,15 +619,6 @@ const AUTO_TARGET_OFFSET_DB = 3;
 // потолок итоговой дорожки: -1 dBFS. Оригинал + перевод, сложенные вместе, на громком видео выходят
 // за 0 dBFS — без ограничителя это хрип; ограничитель срабатывает только на таких пиках
 const LIMIT = 0.891;
-
-/**
- * Разбор дорожки перевода: громкость речи и где она звучит. Делается один раз после перевода —
- * сборка и предпрослушивание берут готовое (на 40-мин видео это экономит секунды на каждом прослушивании).
- */
-export async function analyzeVoice(voice, signal) {
-  const [loudness, segments] = await Promise.all([measureLoudness(voice, signal), speechSegments(voice, signal)]);
-  return { loudness, segments };
-}
 
 /**
  * Насколько громок оригинал для подстройки перевода (LUFS): там, где звучит перевод (по профилю
@@ -691,9 +665,10 @@ function mixFilter(opts, analysis, offset = 0, duration = null, origDelay = 0) {
   } else if (mixMode === "constant") {
     origChain = `${orig},volume=${level.toFixed(3)}[duck]`;
   } else {
-    const segments = analysis.segments
-      .map(([a, b]) => [a - offset, b - offset])
-      .filter(([, b]) => b > -RAMP);
+    const segments = opts.preview
+      ? analysis.segments.filter(([a, b]) => b > offset - RAMP && a < offset + duration + RAMP)
+        .map(([a, b]) => [a - offset, b - offset])
+      : analysis.segments;
     origChain = `${orig},volume='${duckExpression(segments, level)}':eval=frame[duck]`;
   }
 
@@ -730,14 +705,15 @@ async function withFilterScript(filter, run) {
  */
 export async function mux(video, voice, subs, out, opts = {}, duration, onProgress, signal, plan = mkvPlan("")) {
   const analysis = opts.voiceAnalysis ?? await analyzeVoice(voice, signal);
-  const { filter, autoGainDb } = mixFilter(opts, analysis, 0, duration, opts.origOffset ?? 0);
+  const premixed = opts.premixed && plan.voice === "aac" ? opts.premixed : null;
+  const { filter, autoGainDb } = premixed ? { autoGainDb: opts.premixedGain ?? null }
+    : mixFilter(opts, analysis, 0, duration, opts.origOffset ?? 0);
   const withSubs = Boolean(subs && plan.subs);
   // opts.origInfo — сведения о звуке оригинала (probe().audio): перевод кодируем не хуже него
   const src = opts.origInfo ?? {};
   const orig = plan.origCodec === "copy" ? ["-c:a:1", "copy"]
     : audioArgs(":a:1", plan.origCodec, src, { multi: src.channels > 2, fast: opts.fastAudio });
   // та же дорожка уже собрана в .m4a (opts.premixed) — берём её готовой, без второго кодирования
-  const premixed = opts.premixed && plan.voice === "aac" ? opts.premixed : null;
   const mix = premixed
     ? { input: ["-i", premixed], map: "1:a:0", codec: ["-c:a:0", "copy"] }
     : { input: ["-i", voice], map: "[mix]", codec: audioArgs(":a:0", plan.voice, src, { fast: opts.fastAudio }) };
@@ -781,8 +757,9 @@ export async function mixAudio(orig, voice, out, opts = {}, duration, onProgress
  */
 export async function renderPreview(orig, voice, start, length, opts = {}, signal) {
   const analysis = opts.voiceAnalysis ?? await analyzeVoice(voice, signal);
-  const { filter, autoGainDb } = mixFilter(opts, analysis, start);
-  const out = tempFile(`preview-${process.pid}-${Date.now()}.m4a`);
+  const delay = typeof orig === "string" ? 0 : Math.max(0, orig.offset - start);
+  const { filter, autoGainDb } = mixFilter({ ...opts, preview: true }, analysis, start, length, delay);
+  const out = tempFile(`preview-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.m4a`);
   const cut = (from) => ["-ss", Math.max(0, from).toFixed(3), "-t", String(length)];
   // копия звука начинается раньше видео на свою задержку — берём кусок с поправкой на неё
   const origArgs = typeof orig === "string" ? [...cut(start), "-i", orig] : [...cut(start - orig.offset), "-i", orig.path];

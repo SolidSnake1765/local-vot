@@ -192,6 +192,7 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
         pending = freePath(path.join(outDir, `${name} [${tag}].m4a`));
         const out = pending;
         const { autoGainDb } = await saveMix(out, options.saveVideo ? "1/2 · Звуковая дорожка" : "Звуковая дорожка");
+        mixOpts.premixedGain = autoGainDb;
         saveNote = describeMix(options, autoGainDb);
         voiceCodec = "aac";
         outputs.push(pending);
@@ -210,7 +211,7 @@ export async function runJob(job, { getOptions, token, store = null, mode = "tra
         // как раньше: сведение прямо при сборке видео
         if (!premixed && plan.voice === "aac" && typeof origAudio(job) !== "string") {
           const mix = path.join(work, "mix.m4a");
-          await saveMix(mix, "1/2 · Звук");
+          mixOpts.premixedGain = (await saveMix(mix, "1/2 · Звук")).autoGainDb;
           premixed = mix;
         }
         const build = (p) => {

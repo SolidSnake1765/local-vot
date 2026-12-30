@@ -80,7 +80,7 @@ export function workPool(fits, rank = {}) {
   };
 }
 
-/** @returns { acquire(signal?, priority?): Promise<release>, busy(): boolean } */
+/** @returns { acquire(signal?, priority?): Promise<release>, busy(): boolean, available(): number } */
 export function limiter(n = 1) {
   let free = n;
   let seq = 0;
@@ -111,6 +111,7 @@ export function limiter(n = 1) {
   return {
     /** Сразу ли дадут очередь (для подписи «ждём…»). */
     busy: () => free === 0,
+    available: () => free,
     /**
      * Ждёт своей очереди; отмена (signal) снимает из ожидания. priority — число или функция
      * (меньше — раньше; функция спрашивается в момент, когда место освободилось). Возвращает «освободить».
@@ -138,4 +139,12 @@ export function limiter(n = 1) {
       });
     },
   };
+}
+
+// Одно логическое ядро из восьми оставляем свободным для окна и системы.
+// При нехватке памяти не дробим каждое видео на десятки параллельных задач.
+export function mediaBudget(cores, totalBytes, freeBytes) {
+  const gib = 1024 ** 3;
+  return Math.max(1, Math.min(24, cores - Math.ceil(cores / 8),
+    Math.floor(totalBytes / gib * 1.5), Math.floor(freeBytes / gib * 3)));
 }

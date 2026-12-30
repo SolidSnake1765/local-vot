@@ -104,6 +104,11 @@ test("файл, который не читается: проверка виде�
 test("дорожка с переводом кусками на всех ядрах: всё на месте, стыков не слышно", { skip }, async () => {
   const analysis = await media.analyzeVoice(voice);
   assert.equal(analysis.segments.length, VOICE_AT.length, "фразы перевода найдены");
+  assertAt(analysis.segments.map(([a]) => a), VOICE_AT, 0.001, "начало фраз");
+  assertAt(analysis.segments.map(([, b]) => b), VOICE_AT.map(t => t + 0.3), 0.001, "конец фраз");
+  const level = (await media.loudnessProfile(voice)).integrated;
+  assert.ok(Number.isFinite(level));
+  assert.equal(analysis.loudness, level);
   const out = path.join(dir, "mix.m4a");
   let last = 0;
   await media.mixAudio({ path: orig, offset: 0 }, voice, out, opts({ voiceAnalysis: analysis }), DURATION, (p) => {
@@ -142,6 +147,24 @@ test("облегчённая копия (звук сжимается отдел�
   assertAt(await sounds(light), inVideo, 0.006, "резервное кодирование одним процессом");
   // копия звука оригинала — тот же звук, только без задержки (её возвращают сведение и копия)
   assertAt(await sounds(origOut), inVideo.map((t) => t - offset), 0.006, "копия звука");
+});
+
+test("Предпрослушивание с начала учитывает задержку оригинала, параллельные фрагменты независимы", { skip }, async () => {
+  const voiceAnalysis = await media.analyzeVoice(voice);
+  const parts = await Promise.all([0.3, 0.7].map(async (offset, i) => {
+    const { data } = await media.renderPreview({ path: orig, offset }, voice, 0, 9, opts({ voiceAnalysis }));
+    const file = path.join(dir, `preview-${i}.m4a`);
+    writeFileSync(file, data);
+    return (await sounds(file)).filter(t => t < 8);
+  }));
+  assertAt(parts[0], [3.3, 6.5], 0.01);
+  assertAt(parts[1], [3.7, 6.5], 0.01);
+});
+
+test("Нечитаемая дорожка перевода не выдаётся за тишину", { skip }, async () => {
+  const bad = path.join(dir, "bad.mp3");
+  writeFileSync(bad, "no voice");
+  await assert.rejects(media.analyzeVoice(bad), /прочитать звуковую дорожку/);
 });
 
 test("формат «Всегда MP4»: картинка копируется как есть, звук, которого MP4 не берёт, — в AAC, субтитры встроены", { skip }, async () => {
