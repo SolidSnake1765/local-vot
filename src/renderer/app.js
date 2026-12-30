@@ -276,19 +276,37 @@ function dubSelect(item, selected) {
   return dub;
 }
 
+function nearbyName(source, file) {
+  const dir = file => file.slice(0, -basename(file).length).toLowerCase();
+  return dir(file) === dir(source) ? basename(file) : file;
+}
+
+function sidecarSelect(review, file) {
+  if (!review.sidecars?.length) return null;
+  const select = document.createElement("select");
+  select.className = "sidecar-select";
+  select.add(new Option("Не заменять соседние дорожки", "-1"));
+  review.sidecars.forEach((t, i) => {
+    const option = new Option(nearbyName(file, t.file), String(i));
+    option.title = t.file;
+    select.add(option);
+  });
+  return select;
+}
+
 function showNearby(row, item) {
   if (!item.nearby?.length) return;
-  const dir = file => file.slice(0, -basename(file).length).toLowerCase();
-  const sourceDir = dir(item.file);
   const list = document.createElement("div");
   list.className = "review-nearby";
   for (const file of item.nearby) {
     const line = document.createElement("small");
     const name = document.createElement("bdi");
-    name.textContent = dir(file) === sourceDir ? basename(file) : file;
+    name.textContent = nearbyName(item.file, file);
     name.title = file;
     line.append(name);
-    if (!item.targets.some(t => t.file === file)) line.append(" · Автозамена недоступна");
+    if (!item.targets.some(t => t.file === file) && !item.sidecars?.some(t => t.file === file)) {
+      line.append(" · Замена недоступна");
+    }
     list.append(line);
   }
   row.querySelector(".review-tags").after(list);
@@ -318,6 +336,13 @@ async function reviewImports({ review, count }) {
     const mode = row.querySelector(".review-mode");
     const detail = row.querySelector(".review-detail");
     if (item.translated && rowsInBatch) mode.value = "skip";
+    const sidecar = sidecarSelect(item, item.file);
+    if (sidecar) {
+      const label = document.createElement("label");
+      label.className = "replace-stream";
+      label.append("Заменить дорожку рядом", sidecar);
+      detail.before(label);
+    }
     const embedded = item.targets.find(t => t.embedded);
     const dub = embedded && dubSelect(item, embedded.dub);
     if (embedded) {
@@ -327,18 +352,23 @@ async function reviewImports({ review, count }) {
       detail.before(label);
     }
     const update = () => {
+      if (sidecar && mode.value !== "renew") sidecar.value = "-1";
+      const selected = sidecar && item.sidecars[Number(sidecar.value)];
       if (embedded) {
+        dub.disabled = Boolean(selected);
         for (const opt of dub.options) opt.disabled = opt.value === track.value;
         if (dub.value === track.value) dub.value = "-1";
       }
-      const targets = item.targets.filter(t => !t.embedded || Number(dub.value) >= 0);
+      const targets = selected ? [selected] : item.targets.filter(t => !t.embedded || Number(dub.value) >= 0);
       mode.options[1].disabled = !targets.length;
       if (!targets.length && mode.value === "renew") mode.value = "copy";
       track.disabled = mode.value === "skip" || item.tracks.length < 2;
       detail.classList.toggle("replacing", mode.value === "renew");
-      detail.textContent = mode.value === "skip" ? "Не добавлять в очередь" : mode.value === "renew"
+      detail.textContent = sidecar && !selected && mode.value !== "renew"
+        ? (mode.value === "skip" ? "Не добавлять в очередь. " : "Сохранить отдельно. ") + "Для замены выберите одну из соседних дорожек."
+        : mode.value === "skip" ? "Не добавлять в очередь" : mode.value === "renew"
         ? "После проверки нового перевода заменим " + targets.map(t => t.embedded
-          ? `дорожку №${Number(dub.value) + 1} в этом видео` : `«${basename(t.file)}»`).join(", ")
+          ? `дорожку №${Number(dub.value) + 1} в этом видео` : `«${nearbyName(item.file, t.file)}»`).join(", ")
         : !item.tracks.length ? "Проверьте файл. Замена недоступна."
         : !targets.length && item.nearby?.length ? "Безопасная замена недоступна. Соседние файлы останутся на месте."
         : item.tracks.length === 1 && (item.tagged || !item.targets.length)
@@ -349,10 +379,14 @@ async function reviewImports({ review, count }) {
       detail.title = targets.map(t => t.file).join("\n");
     };
     track.onchange = mode.onchange = update;
+    if (sidecar) sidecar.onchange = () => {
+      mode.value = sidecar.value === "-1" ? "copy" : "renew";
+      update();
+    };
     if (dub) dub.onchange = () => { if (mode.value === "skip") mode.value = "copy"; update(); };
     update();
     list.append(row);
-    return { mode, track, dub, update };
+    return { mode, track, dub, sidecar, update };
   });
   if (rows.length > 1) {
     actions.textContent = "Для всех";
@@ -362,7 +396,8 @@ async function reviewImports({ review, count }) {
       button.textContent = label;
       button.onclick = () => {
         for (const r of rows) {
-          r.mode.value = value === "renew" && r.mode.options[1].disabled ? "skip" : value;
+          const needsChoice = r.sidecar?.value === "-1";
+          r.mode.value = value === "renew" && (needsChoice || r.mode.options[1].disabled) ? "skip" : value;
           r.update();
         }
       };
@@ -376,7 +411,8 @@ async function reviewImports({ review, count }) {
     extra: [actions, list],
     buttons: [{ label: "Добавить в очередь", value: true }, { label: "Отмена", kind: "ghost", value: false }],
   });
-  return ok ? rows.map(r => ({ mode: r.mode.value, track: Number(r.track.value), dub: Number(r.dub?.value ?? -1) })) : null;
+  return ok ? rows.map(r => ({ mode: r.mode.value, track: Number(r.track.value),
+    dub: Number(r.dub?.value ?? -1), sidecar: Number(r.sidecar?.value ?? -1) })) : null;
 }
 
 export async function scanFiles(paths) {
@@ -519,8 +555,9 @@ function setupReview(card, job, showNote) {
   const source = review.tracks.length > 1 ? trackSelect(review, job.track) : null;
   if (source) field("Переводить", source);
   const embedded = review.targets.find(t => t.embedded);
-  const sidecar = review.targets.some(t => !t.embedded);
-  const initialDub = job.renew?.length
+  const hasExternal = review.targets.some(t => !t.embedded);
+  const sidecar = sidecarSelect(review, job.file);
+  const initialDub = job.renew?.length && (review.sidecar ?? -1) < 0
     ? job.renew.find(t => t.embedded)?.dub ?? -1
     : review.dub ?? embedded?.dub ?? -1;
   const dub = embedded ? dubSelect(review, initialDub) : null;
@@ -530,6 +567,7 @@ function setupReview(card, job, showNote) {
   mode.add(new Option("Заменить перевод", "renew"));
   mode.add(new Option("Пропустить", "skip"));
   const action = field("Что сделать", mode);
+  const nearby = sidecar && field("Заменить дорожку рядом", sidecar);
   const replace = dub && field("При замене обновить", dub);
   card.renewLabel = document.createElement("span");
   card.renewLabel.className = "renew-detail";
@@ -542,34 +580,44 @@ function setupReview(card, job, showNote) {
     if (choice) {
       track = choice.track;
       selected = choice.dub;
+      review.sidecar = choice.sidecar;
       card.renew = choice.renew;
       card.save = choice.save;
     }
     const editable = card.canReview && ["idle", "queued", "skipped"].includes(card.state);
     action.hidden = !editable;
     mode.value = card.state === "skipped" ? "skip" : card.renew.length ? "renew" : "copy";
-    mode.options[1].disabled = !sidecar && (!dub || selected < 0 || selected === track);
+    const manual = review.sidecar >= 0;
+    mode.options[1].disabled = !manual && !hasExternal && (!dub || selected < 0 || selected === track);
+    if (sidecar) {
+      nearby.hidden = !editable;
+      sidecar.value = String(review.sidecar ?? -1);
+      sidecar.title = review.sidecars[review.sidecar]?.file ?? "Выбор файла включит замену только этой дорожки";
+    }
     if (source) {
       source.disabled = !editable || mode.value === "skip";
       source.value = String(track);
       for (const opt of source.options) opt.disabled = card.renew.some(t => t.embedded && t.dub === Number(opt.value));
     }
     if (dub) {
-      replace.hidden = !editable || mode.value === "skip";
+      replace.hidden = !editable || mode.value === "skip" || manual;
       dub.value = String(selected);
       for (const opt of dub.options) opt.disabled = Number(opt.value) === track;
     }
   };
-  const change = async () => {
+  const change = async (event) => {
     const track = Number(source?.value ?? 0);
     let target = Number(dub?.value ?? -1);
     if (track === target) target = -1;
-    if (!sidecar && target < 0 && mode.value === "renew") mode.value = "copy";
-    const error = await api.setJobReview(card.id, { mode: mode.value, track, dub: target });
+    const index = Number(sidecar?.value ?? -1);
+    if (event.target === sidecar) mode.value = index < 0 ? "copy" : "renew";
+    if (index < 0 && !hasExternal && target < 0 && mode.value === "renew") mode.value = "copy";
+    const error = await api.setJobReview(card.id, { mode: mode.value, track, dub: target, sidecar: index });
     if (error) card.refreshReview();
     showNote(error);
   };
   mode.onchange = change;
+  if (sidecar) sidecar.onchange = change;
   if (source) source.onchange = change;
   if (dub) dub.onchange = change;
 }
@@ -841,7 +889,7 @@ function lockSave(card) {
   if (card.renewLabel) {
     const active = card.renew?.filter(t => s[t.kind]) ?? [];
     card.renewLabel.textContent = active.length ? "После проверки заменим " + active.map(t =>
-      t.embedded ? `дорожку №${t.dub + 1}` : basename(t.file)).join(", ")
+      t.embedded ? `дорожку №${t.dub + 1}` : nearbyName(card.file, t.file)).join(", ")
       : card.renew?.length ? "Замены не будет. Выберите нужный файл в строке «Сохранить»." : "";
     card.renewLabel.title = active.map(t => t.file).join("\n");
   }

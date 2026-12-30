@@ -10,7 +10,7 @@ import { rename, rm, stat } from "node:fs/promises";
 import { describeMix, origAudio, origAudioPath, profilePath, reserveDiskTurn, runJob, STEPS, translationCacheDir, wakeDiskTurn } from "./pipeline.js";
 import { loadQueue, removeQueueFile, saveQueue, serializeJob } from "./persist.js";
 import { grabFrame, probe, renderPreview, setTempDir } from "./media.js";
-import { VIDEO_EXT, identity, inspectFiles, installRenewal, key as fileKey } from "./imports.js";
+import { VIDEO_EXT, identity, inspectFiles, installRenewal, renewalTargets, key as fileKey } from "./imports.js";
 import { limiter, MAX_PARALLEL_JOBS } from "./limit.js";
 import { stopThumbHelper, windowsThumb } from "./thumbs.js";
 import { isPortable, setupDataPaths, workRoot } from "./paths.js";
@@ -267,6 +267,8 @@ async function runOne(job) {
       }
       job.renew = [];
       job.review.targets = [];
+      delete job.review.sidecars;
+      delete job.review.sidecar;
     } else job.outputs = [...(job.replace ? [] : job.outputs ?? []), ...files];
     job.outputBytes = undefined;
     // звук, с которым собраны файлы, закрепляется за видео: дальше его меняют только в карточке
@@ -611,7 +613,7 @@ async function refreshSizes(list) {
   }
 }
 
-// Планы остаются в главном процессе. Окно выбирает только действие и номер потока,
+// Планы остаются в главном процессе. Окно выбирает только действие и номера потока и файла,
 // оно не передаёт программе пути для удаления.
 const imports = new Map();
 function inQueue(except) {
@@ -622,18 +624,6 @@ function inQueue(except) {
     for (const t of j.renew ?? []) paths.set(fileKey(t.file), j.id);
   }
   return paths;
-}
-
-// И при импорте, и при правке карточки пути берём только из результатов проверки.
-function renewalTargets(review, track, dub, occupied) {
-  const targets = [];
-  for (const t of review.targets) {
-    if (t.embedded && dub === -1) continue;
-    if (occupied.has(fileKey(t.file))) return [];
-    if (t.embedded && (!Number.isInteger(dub) || !review.tracks[dub] || dub === track)) return [];
-    targets.push(t.embedded ? { ...t, dub } : t);
-  }
-  return targets;
 }
 
 function renewalSave(settings, targets) {
@@ -695,8 +685,9 @@ function commitJobs({ items, duplicates, rejected, foldersEmpty }, choices) {
     if (review && !["copy", "renew"].includes(choice?.mode)) { skipped.translated++; continue; }
     const track = Number.isInteger(choice?.track) && review?.tracks[choice.track] ? choice.track : review?.track ?? 0;
     const dub = choice?.dub ?? review?.targets.find(t => t.embedded)?.dub ?? -1;
-    const renew = choice?.mode === "renew" ? renewalTargets(review, track, dub, inList) : [];
+    const renew = choice?.mode === "renew" ? renewalTargets(review, track, dub, inList, choice.sidecar) : [];
     if (choice?.mode === "renew" && !renew.length) { skipped.translated++; continue; }
+    if (review?.sidecars) review.sidecar = renew.length ? choice.sidecar ?? -1 : -1;
     if (review) review.dub = Number.isInteger(dub) && review.tracks[dub] && dub !== track ? dub : -1;
     const start = settings.autoStart && !review;
     // без «Запускать сразу» видео ждёт кнопки «Старт» / «Запустить все» — можно расставить порядок
@@ -1020,19 +1011,19 @@ ipcMain.handle("jobs:add", (_e, files) => addJobs(files));
 ipcMain.handle("jobs:review", (_e, id, choice) => {
   const job = jobs.get(id);
   if (!job || !canReview(job)) return "Видео уже запущено. Изменить выбор не удалось.";
-  const { mode, track, dub } = choice ?? {};
+  const { mode, track, dub, sidecar = -1 } = choice ?? {};
   const { review } = job;
   if (!["copy", "renew", "skip"].includes(mode) || !Number.isInteger(track)
     || !(review.tracks[track] || (!review.tracks.length && track === 0))
     || (dub !== -1 && (!Number.isInteger(dub) || !review.tracks[dub] || dub === track))) {
     return "Проверьте выбор дорожек. Исходную дорожку заменять нельзя.";
   }
-  const renew = mode === "renew" ? renewalTargets(review, track, dub, inQueue(job)) : [];
+  const renew = mode === "renew" ? renewalTargets(review, track, dub, inQueue(job), sidecar) : [];
   if (mode === "renew" && !renew.length) return "Замена недоступна. Проверьте дорожки и другие видео в очереди.";
   // Запоминаем настройки отдельной копии, чтобы переключение туда и обратно их не сбрасывало.
   if (renew.length) {
     if (!job.renew?.length) review.copySave = job.save ?? null;
-    if (!job.renew?.length || job.renew.some(t => t.embedded) !== renew.some(t => t.embedded)) {
+    if (!job.renew?.length || job.renew.length !== renew.length || renew.some((t, i) => t.file !== job.renew[i].file)) {
       job.save = renewalSave(job.save ?? loadSettings(), renew);
     }
   } else if (job.renew?.length) {
@@ -1047,9 +1038,10 @@ ipcMain.handle("jobs:review", (_e, id, choice) => {
   if (mode === "skip") job.state = "skipped";
   else if (job.state === "skipped") job.state = "idle";
   review.dub = dub;
+  if (review.sidecars) review.sidecar = renew.length ? sidecar : -1;
   job.renew = renew;
   job.track = track;
-  send("job:update", { id, state: job.state, choice: { track, dub, renew, save: job.save ?? null } });
+  send("job:update", { id, state: job.state, choice: { track, dub, sidecar: review.sidecar, renew, save: job.save ?? null } });
   schedulePersist();
   return "";
 });

@@ -10,7 +10,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-const { inspectFiles, installRenewal, trackChoice } = await import("../src/main/imports.js");
+const { inspectFiles, installRenewal, trackChoice, renewalTargets, key } = await import("../src/main/imports.js");
 const media = await import("../src/main/media.js");
 const FFMPEG = new URL("../vendor/ffmpeg/ffmpeg.exe", import.meta.url);
 const skip = !existsSync(FFMPEG) && "нет vendor/ffmpeg/ffmpeg.exe (scripts/build-ffmpeg.sh)";
@@ -344,6 +344,36 @@ test("Внешняя m4a с русским языком — замена пос�
   copyFileSync(trash, fresh);
   assert.match((await installRenewal(job, [fresh], recycle)).warning, /изменён/);
   assert.ok(updated.equals(readFileSync(sidecar)));
+});
+
+test("Ручная замена одного из двух переводов не трогает второй файл и субтитры", { skip }, async () => {
+  const folder = path.join(dir, "manual");
+  mkdirSync(folder);
+  const clip = path.join(folder, "clip.mp4");
+  const sub = path.join(folder, "clip [RU].srt");
+  const first = path.join(folder, "clip.rus.m4a");
+  const second = path.join(folder, "clip [RU].m4a");
+  const fresh = path.join(folder, "new.m4a");
+  await ff(["-f", "lavfi", "-i", "color=c=gray:s=160x90:r=5", "-i", orig, "-t", "8", "-c:v", "libx264", "-c:a", "aac", clip]);
+  await ff(["-i", voice, "-t", "8", "-c:a", "aac", first]);
+  copyFileSync(first, second);
+  writeFileSync(sub, "old");
+  const [{ review }] = (await inspect([clip])).items;
+  assert.equal(review.sidecars.length, 2);
+  const i = review.sidecars.findIndex(t => t.file === second);
+  assert.deepEqual(renewalTargets(review, 0, -1, new Set([key(second)]), i), []);
+  assert.deepEqual(renewalTargets(review, 0, -1, new Set(), second), []);
+  const renew = renewalTargets(review, 0, -1, new Set(), i);
+  assert.deepEqual(renew.map(t => t.file), [second]);
+  const old = readFileSync(first);
+  await ff(["-i", orig, "-t", "8", "-c:a", "aac", fresh]);
+  const updated = readFileSync(fresh);
+  assert.ok(!updated.equals(old));
+  const result = await installRenewal({ file: clip, review, renew, duration: 8 }, [fresh], async p => renameSync(p, path.join(folder, "trash.m4a")));
+  assert.equal(result.warning, "");
+  assert.ok(old.equals(readFileSync(first)));
+  assert.ok(updated.equals(readFileSync(second)));
+  assert.equal(readFileSync(sub, "utf8"), "old");
 });
 
 test("Обновление MP4 от выбора оригинала до замены, сбой Яндекса оставляет старую версию", { skip }, async () => {

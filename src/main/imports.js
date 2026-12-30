@@ -125,7 +125,7 @@ export async function inspectFiles(paths, outputDir, known, notify, signal) {
         else if (tagged) labels.add("Метка RU");
         else if (tracks.length > 1) labels.add("Несколько дорожек");
         else if (dub >= 0) labels.add("Русский звук");
-        const targets = [];
+        const targets = [], sidecars = [];
         if (tracks.length > 1 && source && info.videos === 1 && /\.(mkv|mp4|mov|m4v)$/i.test(item.file)) {
           targets.push({ ...source, kind: "saveVideo", embedded: true, dub: dub !== track ? dub : -1 });
         }
@@ -138,7 +138,7 @@ export async function inspectFiles(paths, outputDir, known, notify, signal) {
           if (r.kind === "saveAudio" || r.kind === "saveVoice") {
             const audio = await probe(r.file, signal, 10_000).catch(() => null);
             if (r.unmarked && (!audio || trackChoice(audio.tracks).dub < 0)) continue;
-            // Для окна импорта показываем и неоднозначные совпадения. Разрешения на замену они не дают.
+            // Не прошедшие проверку файлы видны в списке, но не попадут в варианты замены.
             (item.nearby ??= []).push(r.file);
             if (!audio || audio.videos || audio.tracks.length !== 1 || (info && r.kind === "saveAudio" &&
               Math.abs(info.duration - audio.duration) > Math.max(3, info.duration * 0.03))) {
@@ -148,6 +148,11 @@ export async function inspectFiles(paths, outputDir, known, notify, signal) {
           }
           labels.add(({ saveVideo: "Видео с переводом", saveAudio: "Дорожка рядом", saveVoice: "Голос рядом", saveSubs: "Субтитры рядом" })[r.kind]);
           if (known.has(key(r.file)) || counts.get(r.file) > 1) continue;
+          if (r.kind === "saveAudio" || r.kind === "saveVoice") {
+            const old = await identity(r.file);
+            if (info && old) sidecars.push({ ...old, kind: r.kind });
+            continue;
+          }
           if (item.matches.filter(other => other.kind === r.kind).length !== 1) continue;
           if (r.kind === "saveVideo") {
             if (embedded) continue;
@@ -160,8 +165,10 @@ export async function inspectFiles(paths, outputDir, known, notify, signal) {
           const old = await identity(r.file);
           if (old) targets.push({ ...old, kind: r.kind });
         }
+        if (item.nearby?.length === 1 && sidecars.length) targets.push(sidecars.pop());
         if (!info) targets.length = 0;
         if (labels.size) item.review = { labels: [...labels], tracks, track, targets, stamp: source?.stamp,
+          ...(sidecars.length && { sidecars: sidecars.sort((a, b) => byFileName(a.file, b.file)), sidecar: -1 }),
           duration: info?.duration, subtitles: info?.subtitles, extra: info?.extra, tagged,
           translated: item.matches.length > 0 || embedded || tagged || dub >= 0 };
         delete item.matches;
@@ -174,6 +181,24 @@ export async function inspectFiles(paths, outputDir, known, notify, signal) {
   await Promise.all(Array.from({ length: Math.min(3, items.length) }, worker));
   signal.throwIfAborted();
   return { items, duplicates, rejected, foldersEmpty };
+}
+
+// Индекс относится к проверенному списку конкретного видео. Ручной выбор разрешает
+// заменить только один файл, даже если нашлись ещё встроенный звук или субтитры.
+export function renewalTargets(review, track, dub, occupied, sidecar = -1) {
+  if (sidecar !== -1) {
+    const selected = Number.isInteger(sidecar) && review.sidecars?.[sidecar];
+    if (!selected || !["saveAudio", "saveVoice"].includes(selected.kind) || occupied.has(key(selected.file))) return [];
+    return [selected];
+  }
+  const targets = [];
+  for (const t of review.targets) {
+    if (t.embedded && dub === -1) continue;
+    if (occupied.has(key(t.file))) return [];
+    if (t.embedded && (!Number.isInteger(dub) || !review.tracks[dub] || dub === track)) return [];
+    targets.push(t.embedded ? { ...t, dub } : t);
+  }
+  return targets;
 }
 
 const kindOf = file => isVideo(file) ? "saveVideo" : /\.m4a$/i.test(file) ? "saveAudio"

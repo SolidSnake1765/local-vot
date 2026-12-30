@@ -67,6 +67,8 @@ add a video, press "Start", get the translated video.
   and the size of those still waiting or in progress.
 - **Retranslation.** Local VOT checks embedded audio and matching sidecars such as `Film [RU].m4a`
   or `Film.rus.m4a`. The import dialog lists matching audio files and shows which file will be replaced.
+  If several audio files match, pick one by name during import or on the card. Only the selected
+  file will be replaced. Bulk replacement skips these videos until you select a file.
   Choose the source track and replace the old translation, save separately or skip.
   Apply an action to a whole folder or review individual videos. Reviewed items wait for a manual start.
   Each card shows the full source path. While a video is waiting or queued, you can change its

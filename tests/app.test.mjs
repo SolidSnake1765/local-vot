@@ -567,7 +567,7 @@ test("Выбор в очереди на паузе — отдельная дор
   } finally { app.kill(); }
 });
 
-test("Импорт папки показывает имена соседних дорожек и отличает замену от неоднозначного совпадения", { skip, timeout: 60000 }, async () => {
+test("Импорт папки и карточка — из нескольких соседних дорожек заменяется только выбранная вручную", { skip, timeout: 60000 }, async () => {
   const dir = path.join(base, "nearby");
   const folder = path.join(dir, "films");
   mkdirSync(folder, { recursive: true });
@@ -593,16 +593,33 @@ test("Импорт папки показывает имена соседних �
       [path.basename(audio), "Double [RU].m4a", "Double.rus.m4a"]);
     assert.equal(await app.evaluate('document.querySelector(".review-nearby bdi").title'), audio);
     assert.equal(await app.evaluate('document.querySelectorAll(".review-mode")[1].options[1].disabled'), true);
-    assert.match(await app.evaluate('document.querySelectorAll(".review-nearby")[1].textContent'), /Автозамена недоступна/);
+    const pick = (scope, name) => app.evaluate(`(() => {
+      const el = document.querySelector("${scope} .sidecar-select");
+      el.value = Array.from(el.options).find(o => o.textContent === "${name}").value;
+      el.dispatchEvent(new Event("change"));
+    })()`);
     await app.evaluate('document.querySelector(".review-actions button").click()');
+    assert.equal(await app.evaluate('document.querySelectorAll(".review-mode")[1].value'), "skip");
     assert.equal(await app.evaluate('document.querySelector(".review-detail").textContent'),
       "После проверки нового перевода заменим «A & B [RU живые].m4a»");
     await app.evaluate('document.querySelector(".review-actions button:nth-of-type(2)").click()');
     assert.equal(await app.evaluate('document.querySelector(".review-detail").textContent'), "Старые файлы останутся на месте.");
     await app.evaluate('document.querySelector(".review-actions button").click()');
+    await pick(".review-item", "Double.rus.m4a");
+    assert.equal(await app.evaluate('document.querySelectorAll(".review-mode")[1].value'), "renew");
+    assert.match(await app.evaluate('document.querySelectorAll(".review-detail")[1].textContent'), /«Double\.rus\.m4a»/);
     await app.evaluate('document.querySelector("#askBtns button").click()');
     assert.ok(await app.waitFor('document.querySelector(".renew-detail")?.textContent.includes("A & B [RU живые].m4a")', 5000));
-    assert.deepEqual(await app.evaluate("window.api.listJobs().then(list => list.map(j => j.renew[0].file))"), [audio]);
+    const files = "window.api.listJobs().then(list => list.map(j => j.renew.map(t => t.file)))";
+    assert.deepEqual(await app.evaluate(files), [[audio], [path.join(folder, "Double.rus.m4a")]]);
+    await pick(".job", "Double [RU].m4a");
+    assert.ok(await app.waitFor('document.querySelectorAll(".renew-detail")[1].textContent.includes("Double [RU].m4a")', 3000));
+    assert.deepEqual(await app.evaluate(files), [[audio], [path.join(folder, "Double [RU].m4a")]]);
+    assert.ok(await app.evaluate('window.api.listJobs().then(([,j]) => window.api.setJobReview(j.id, { mode:"renew", track:0, dub:-1, sidecar:99 }))'));
+    assert.deepEqual(await app.evaluate(files), [[audio], [path.join(folder, "Double [RU].m4a")]]);
+    await pick(".job", "Не заменять соседние дорожки");
+    assert.ok(await app.waitFor('document.querySelectorAll(".job-mode")[1].value === "copy"', 3000));
+    assert.deepEqual(await app.evaluate(files), [[audio], []]);
     assert.ok(await app.close());
   } finally { app.kill(); }
 });
