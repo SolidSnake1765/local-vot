@@ -24,8 +24,7 @@
 
 ## What it is
 
-Yandex has great video voice-over translation, but it only works in the browser and only for online videos.
-**Local VOT** translates videos stored on your computer. The translation is always **into Russian**, and the app's interface is in Russian too.
+**Local VOT** translates videos stored on your computer. The voice-over and interface are in Russian.
 
 It is built on two open-source libraries: [vot.js](https://github.com/FOSWLY/vot.js) talks to the Yandex
 translator, [ffmpeg](https://ffmpeg.org) handles audio and video. The idea is to get translations through
@@ -40,9 +39,8 @@ add a video, press "Start", get the translated video.
 > uses regular voices; for lively voices, sign in to Yandex once as well.
 
 > [!TIP]
-> **Best setup:** use **Google Drive** as the cloud and sign in to **Yandex** only for lively voices (both sign-ins
-> are in the «Облако» (Cloud) window). This way there is no Yandex Disk monthly upload limit (10 GB per 30 days),
-> and lively voices still work.
+> For large folders, choose **Google Drive** and sign in to **Yandex** for lively voices.
+> Both sign-ins are in the «Облако» (Cloud) window. Google Drive uploads do not count toward your Yandex Disk limit.
 
 > [!TIP]
 > Want translation right in the browser — for YouTube and other sites? Use the
@@ -54,14 +52,12 @@ add a video, press "Start", get the translated video.
 - **Voice-over** — the original sound is lowered while the translation speaks and plays at full volume in pauses.
 - **Lively voices** aim to preserve the speakers' intonation. Select a language or use auto-detection.
   Each video card shows which voices Yandex returned.
-- **9 source languages** with auto-detection — English, German, French, Spanish, Italian, Japanese,
-  Chinese, Korean, Arabic. The app warns you if the language is set wrong.
-- **No censorship** — translates any video.
+- **Source language.** Choose auto-detection or one of nine options — English, German, French, Spanish, Italian, Japanese, Chinese, Korean and Arabic. Availability depends on Yandex.
 - **Queue** — add whole folders, reorder by drag-and-drop, press "Start all". A compact drop area and folder picker stay visible as you scroll.
   Video thumbnails like in Windows Explorer and a "Show in folder" button; progress counter and overall bar (stays
   visible while you scroll the list), "Cancel all", "Clear".
-  The list can be **kept between launches** — unfinished videos continue by themselves; the app can **shut down
-  the PC when the queue is done**.
+  **Keep the queue between launches** to resume unfinished work automatically. Paused queues wait for you to resume.
+  You can also **shut down the PC when the queue is done**.
   When a file is already listed, use "Show" to jump to it or "Next" to step through multiple matches.
   Cards show source and output sizes. The header shows the combined size of all source files
   and the size of those still waiting or in progress.
@@ -94,18 +90,36 @@ add a video, press "Start", get the translated video.
 - **Windows notifications** — when a video or the whole queue is done (if the window is minimized); can be turned off.
 - **16 formats**: MP4, MKV, MOV, AVI, WebM, M4V, WMV, FLV, TS, MPG, MPEG, M2TS, MTS, 3GP, VOB, OGV.
   The result is saved in the same format as the source, or always MP4 / always MKV — your choice; the picture is never re-encoded.
-- **No quality loss** — the picture is copied as is, the audio is saved at no lower quality than the original.
+- **Video quality.** The picture is copied without re-encoding. Audio is mixed and encoded separately.
 - **Per-video sound settings** — original and translation volume with a preview right in the app;
-  changed it — re-save in seconds, without translating again. The translation volume adapts to the original
+  adjust it and save again, without translating again. The translation volume adapts to the original
   where the speech is, and loud videos don't distort.
 - **What to save** — the translated video (with embedded subtitles), a separate `.m4a` audio track
   (for players with external tracks), the translation voice `.mp3`, subtitles `.srt`. Defaults are set in the
   settings and can be changed for any single video in its card.
 - **Yandex Disk or Google Drive** — choose which one passes the video to the translator with the **«Облако»** (Cloud) button at the top of the window —
   it also describes both options and lets you sign in and out. Google Drive has no monthly upload limit like Yandex Disk.
-- **Privacy** — only the audio goes to the cloud (the picture is replaced by a black frame), the link to the copy is
-  open only during translation, and the copy is removed once the video leaves the list or the app is closed.
-  The app's log contains no video names. See the [privacy policy](PRIVACY.md).
+- **Privacy.** The cloud copy contains a black frame and the selected audio. Local VOT closes the public link after translation. Keeping the queue between launches also keeps private copies for the saved jobs. See the [privacy policy](PRIVACY.md).
+
+## Screenshots
+
+### Select a translation to replace
+
+Choose the original audio and the file or embedded track to update. With multiple matching audio files, selecting a name switches that video to replacement mode.
+
+![Source track, sidecar picker and replacement summary](docs/screenshot-import.png)
+
+### Manage a long queue
+
+Drop more files into the compact area, pause the queue or change the action for one video. The settings panel controls translation and assembly separately.
+
+![Paused queue, file paths and concurrency controls](docs/screenshot-queue.png)
+
+### Follow a download
+
+Watch the transfer speed and downloaded size. The progress bar shows a percentage when the total size is known. The spring theme is shown here.
+
+![Download progress and spring decorations](docs/screenshot-download.png)
 
 ## Installation
 
@@ -147,18 +161,18 @@ Settings, the Yandex sign-in and the log are kept when updating.
      <img src="docs/screenshot-cloud.png" alt="The Cloud window: Yandex Disk or Google Drive, sign in and out">
    </p>
 
-2. Drag videos (or a whole folder) into the app window.
+2. Drag videos or a folder into the window. If Local VOT finds translations or multiple audio tracks, review the choices before adding the files.
 3. In the video card, check the **original language** (the language spoken in the video), the voices and what
    to save, reorder the queue and press **«Запустить все»** (Start all). Defaults live in the right-hand
    «Настройки по умолчанию» (Default settings) panel — including how many videos to translate at once («Очередь»).
 4. When the translation is ready, listen to a fragment right in the video card and adjust the volume if you
-   like — **«Сохранить с этим звуком»** (Save with this sound) rebuilds the file in seconds.
+   like — **«Сохранить с этим звуком»** (Save with this sound) rebuilds the file without requesting a new translation.
 
 <p align="center">
   <img src="docs/screenshot-sound.png" alt="Finished video: files, preview and sound settings">
 </p>
 
-Finished files are saved next to the source video (or in the chosen folder) with `[RU]` in the name.
+New files use a `[RU]` label and go next to the source or into your selected folder. Replacement uses the location of the chosen file. If the audio format changes, the new track is saved as a separate `.m4a` file and the previous file is moved to the Recycle Bin after validation.
 
 ## FAQ and limitations
 
@@ -166,15 +180,8 @@ Finished files are saved next to the source video (or in the chosen folder) with
   until the app is updated.
 - **Videos up to 4 hours** — a limit of the Yandex translator. Longer videos are marked with an error right away
   (nothing is uploaded); you can cut them into parts.
-- **Yandex Disk monthly upload limit.** Within 30 days of the first upload you can upload at most twice your Disk
-  size: 10 GB on the free 5 GB plan. The app compresses the audio it sends to Yandex, so the copy of a two-hour
-  video is about 85 MB — roughly 120 such videos a month. Mail attachments and phone photo auto-upload count too.
-  When the limit is reached, the app says so: wait until it resets (30 days after the first upload), sign in with
-  another Yandex account or get more Disk space. The free plan also limits a single file to 1 GB; copies of videos
-  up to 4 hours fit. Google Drive has no such limit.
-- **Lively voices** require a Yandex sign-in. [Yandex lists eight languages](https://browser.yandex.ru/c/watch-video) —
-  English, German, French, Spanish, Italian, Japanese, Chinese and Korean.
-  If lively voices are unavailable, the app tries regular voices.
+- **Cloud limits.** A two-hour copy is about 85 MB. [Yandex Disk upload limits](https://www.yandex.ru/support/yandex-360/customers/disk/web/ru/manage-the-place/limits) depend on your plan and other uploads. You can also use Google Drive.
+- **Lively voices** require a Yandex sign-in. Local VOT can request them for any selected language or auto-detection. [Yandex](https://browser.yandex.ru/c/watch-video) determines availability for each video. The app can fall back to regular voices.
 - **To revoke the app's access** to your account, use [Yandex ID](https://id.yandex.ru) or your
   [Google account](https://myaccount.google.com/permissions) — in the list of apps you have allowed access.
   «Выйти» (Sign out) in the app revokes Google access by itself.

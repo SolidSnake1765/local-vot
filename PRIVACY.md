@@ -2,7 +2,7 @@
 
 *[Русская версия ниже](#политика-конфиденциальности--local-vot)*
 
-Last updated: October 18, 2026
+Last updated: December 30, 2026
 
 Local VOT is a free, open-source desktop app for Windows that adds a Russian voice-over to video files on your computer
 using the Yandex video translation service. The source code is public:
@@ -46,7 +46,9 @@ Yandex Disk, Yandex ID) and Google (Google Drive, Google sign-in).
 
 ## Logs
 
-The app keeps a technical log (file names, sizes, errors) in its data folder on your computer. It is never sent anywhere.
+The app stores a local technical log for 14 days. It records processing steps, sizes and errors, replacing source names with job numbers. The app does not upload the log.
+
+If you keep the queue between launches, the local queue file includes file paths, audio selections and replacement choices. The app also keeps cached translations for reuse.
 
 ## Contact
 
@@ -56,7 +58,7 @@ Questions: [GitHub issues](https://github.com/SolidSnake1765/local-vot/issues) o
 
 # Политика конфиденциальности — Local VOT
 
-Обновлено: 18 октября 2026 г.
+Обновлено: 30 декабря 2026 г.
 
 Local VOT — бесплатная программа с открытым кодом для Windows: добавляет к видео на вашем компьютере русскую озвучку
 через переводчик видео Яндекса. Исходный код: https://github.com/SolidSnake1765/local-vot
@@ -99,8 +101,9 @@ Google (Google Диск, вход через Google).
 
 ## Журнал
 
-Программа ведёт технический журнал (имена файлов, размеры, ошибки) в своей папке данных на вашем компьютере. Он никуда
-не отправляется.
+Программа хранит технический журнал на компьютере 14 дней. В нём записаны этапы работы, размеры и ошибки. Имена исходных видео заменяются номерами заданий. Программа никуда не отправляет журнал.
+
+Если вы сохраняете очередь между запусками, программа записывает в локальный файл пути, выбранные дорожки и параметры замены. Кэш переводов сохраняется для повторного использования.
 
 ## Связь
 
