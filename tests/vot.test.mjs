@@ -25,8 +25,10 @@ after(() => {
 
 let answers = []; // ответы translateVideo по порядку: { busy } — status 8, { wait: с } — «переводит, осталось …», иначе — готово
 let requests = 0;
+const liveRequests = [];
 class FakeClient {
-  async translateVideo() {
+  async translateVideo({ requestLang, extraOpts }) {
+    if (extraOpts.useLivelyVoice) liveRequests.push(requestLang);
     requests++;
     const next = answers.shift() ?? {};
     if (next.busy) {
@@ -72,4 +74,11 @@ test("прикидка Яндекса застыла («осталось ~1 ми
   const waiting = status.filter((st) => st.startsWith("Яндекс переводит"));
   assert.ok(!waiting.slice(0, 7).some((st) => /ждём уже/.test(st)), "пока обещание не просрочено на 3 мин — без подписи");
   assert.match(waiting.at(-1), /^Яндекс переводит, осталось ~1 мин · ждём уже 1[45] мин — у Яндекса бывает дольше обещанного, не отменяйте$/);
+});
+
+test("Клиенту передаётся флаг живого голоса для японского и автоопределения при наличии входа", async () => {
+  for (const [lang, token] of [["ja", "fake"], ["auto", "fake"], ["ko", null]]) {
+    await translate("https://example.invalid/a.mp4", 60, path.join(dir, lang), () => {}, undefined, { lively: true, lang, token });
+  }
+  assert.deepEqual(liveRequests, ["ja", "auto"]);
 });

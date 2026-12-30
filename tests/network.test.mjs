@@ -15,7 +15,7 @@ before(() => {
     const next = script.shift();
     if (!next) throw new Error("лишний запрос");
     if (next.network) throw new TypeError("fetch failed");
-    return new Response(next.body ?? "", { status: next.status ?? 200 });
+    return new Response(next.body ?? "", { headers: next.headers, status: next.status ?? 200 });
   };
 });
 after(() => {
@@ -85,4 +85,20 @@ test("опрос Яндекса: к сроку, который он назвал
   assert.equal(nextPoll(600), 30_000);
   assert.equal(nextPoll(12), 12_000);
   assert.equal(nextPoll(1), 5_000);
+});
+
+test("перевод: процент по длине файла, повтор при обрыве, без длины только объём", async () => {
+  const updates = [];
+  const status = (s, p) => updates.push([s, p]);
+  answers([{ body: "<html>" + "x".repeat(2000) }, { body: "x".repeat(2000), headers: { "content-length": 4000 } },
+    { body: "x".repeat(4000), headers: { "content-length": 4000 } }]);
+  assert.equal((await download("https://example/voice.mp3", null, null, status)).length, 4000);
+  assert.equal(calls, 3);
+  assert.ok(updates.some(([, p]) => p === 0.5));
+  assert.equal(updates.at(-1)[1], 1);
+  answers([{ body: "x".repeat(3000) }]);
+  await download("https://example/voice.mp3", null, null, status);
+  assert.equal(updates.at(-1)[1], -1);
+  assert.doesNotMatch(updates.at(-1)[0], /%/);
+  await assert.rejects(download("https://example/voice.mp3", AbortSignal.abort()), /Отменено/);
 });

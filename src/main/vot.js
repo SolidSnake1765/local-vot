@@ -1,6 +1,6 @@
 // Перевод видео по публичной ссылке через vot.js (неофициальный API переводчика Яндекса):
 // ожидание готовности, скачивание русской дорожки (mp3) и субтитров (srt).
-import { writeFileSync } from "node:fs";
+import { open, rm, writeFile } from "node:fs/promises";
 import { YandexVOTProtobuf } from "@vot.js/core/protobuf";
 import VOTClient from "@vot.js/node";
 import { getVideoData } from "@vot.js/node/utils/videoData";
@@ -47,6 +47,7 @@ export const nextPoll = (remainingSec) => (remainingSec > 0 ? Math.min(POLL, Mat
 
 // слушатель отмены снимается и по окончании паузы: опросов за час — больше сотни, и иначе они копились бы на сигнале
 const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) return reject(new Error("Отменено"));
   const onAbort = () => { clearTimeout(t); reject(new Error("Отменено")); };
   const t = setTimeout(() => { signal?.removeEventListener("abort", onAbort); resolve(); }, ms);
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -56,17 +57,55 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
  * Скачать готовую дорожку: перевод уже сделан, и сбой связи на скачивании не должен его терять — повторяем.
  * Ответ проверяем: страница ошибки вместо MP3 дальше дала бы непонятный сбой разбора звука.
  */
-export async function download(url, signal) {
+export async function download(url, signal, file, onStatus = () => {}) {
+  const size = (n) => n < 1048576 ? `${Math.ceil(n / 1024)} КБ` : `${(n / 1048576).toFixed(1)} МБ`;
   for (let attempt = 1; ; attempt++) {
+    let output;
     try {
-      const res = await fetch(url, { signal });
-      if (!res.ok) throw new Error(`ответ ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length < 1024) throw new Error(`слишком маленький файл (${buf.length} байт)`);
-      return buf;
+      signal?.throwIfAborted();
+      const timeout = AbortSignal.timeout(300_000);
+      const res = await fetch(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      if (!res.ok || !res.body || /text\/html|application\/json/i.test(res.headers.get("content-type") ?? "")) {
+        await res.body?.cancel();
+        throw new Error(!res.ok ? `ответ ${res.status}` : "вместо звука получена страница ошибки");
+      }
+      const total = res.headers.has("content-encoding") ? 0 : Number(res.headers.get("content-length")) || 0;
+      const start = performance.now();
+      let bytes = 0, last = -Infinity, head = "";
+      const chunks = [];
+      if (file) output = await open(file, "w");
+      const report = () => {
+        last = performance.now();
+        const sec = (last - start) / 1000;
+        const p = total ? Math.min(1, bytes / total) : -1;
+        const speed = sec >= 1 ? ` · ${size(bytes / sec)}/с` : "";
+        const amount = total ? `${size(bytes)} из ${size(total)} · ${Math.floor(p * 100)}%` : size(bytes);
+        onStatus(`Скачиваем перевод · ${amount}${speed}`, p);
+      };
+      for await (const chunk of res.body) {
+        signal?.throwIfAborted();
+        if (bytes < 128) {
+          head += Buffer.from(chunk.subarray(0, 128 - bytes)).toString();
+          if (/^\s*<(?:!doctype|html|head|body|\?xml)/i.test(head)) throw new Error("вместо звука получена страница ошибки");
+        }
+        if (output) await output.writeFile(chunk);
+        else chunks.push(chunk);
+        bytes += chunk.length;
+        if (performance.now() - last >= 160) report();
+      }
+      if (output) await output.close();
+      output = null;
+      if (bytes < 1024 || (total && total !== bytes)) throw new Error(`неполный файл (${bytes} байт)`);
+      report();
+      return file ? undefined : Buffer.concat(chunks);
     } catch (e) {
+      await output?.close().catch(() => {});
+      if (file) await rm(file, { force: true }).catch(() => {});
       if (signal?.aborted) throw new Error("Отменено");
-      if (attempt >= 4) throw new Error(`Не удалось скачать готовый перевод: ${e.message}`);
+      if (attempt >= 4 || ["ENOSPC", "EACCES", "EPERM"].includes(e.code)) {
+        throw Object.assign(new Error(`Не удалось скачать готовый перевод: ${e.message}`), { code: "DOWNLOAD" });
+      }
+      onStatus(`Сбой скачивания · попытка ${attempt + 1} из 4 через ${5 * attempt} с`, null);
       await sleep(5_000 * attempt, signal);
     }
   }
@@ -77,7 +116,7 @@ export async function download(url, signal) {
  *                 шлёт значение по умолчанию, и Яндекс сбоит на повторных запросах
  * @param base     путь без расширения: <base>.ru.mp3, <base>.ru.srt
  * @param onStatus текст для пользователя о ходе перевода
- * @param lively   «живые голоса» (голоса, похожие на оригинальные; только EN→RU). Нужен токен
+ * @param lively   «живые голоса» (голоса, похожие на оригинальные). Нужен токен
  *                 Яндекса — подходит токен входа нашего приложения (проверено: isLivelyVoice=true)
  * @param lang     язык видео: код или "auto"
  * @returns { audio, subs, subsCount, detectedLang, lively } — detectedLang: что нашёл Яндекс (или null),
@@ -102,9 +141,10 @@ export async function translate(url, duration, base, onStatus, signal, { lively 
       // с false повторные запросы падают с «error_id ... see logs».
       // bypassCache бесполезен: Яндекс всё равно отдаёт кэш по ссылке (проверено) — для свежего
       // перевода нужна новая ссылка, её даёт переопубликация файла на Диске
-      res = await client.translateVideo({ videoData, requestLang: lang, extraOpts });
+      res = await client.translateVideo({ videoData, requestLang: lang, extraOpts, fetchOpts: { signal } });
       errors = 0;
     } catch (e) {
+      signal?.throwIfAborted();
       if (e.data?.status === 0 || /couldn't translate/i.test(e.message)) {
         throw new Error(`Яндекс не смог перевести видео: ${e.data?.message ?? e.message}`);
       }
@@ -145,13 +185,17 @@ export async function translate(url, duration, base, onStatus, signal, { lively 
   const own = responses.get(res.translationId) ?? {};
   responses.delete(res.translationId);
   const detectedLang = own.language || null;
+  if (detectedLang === "ru" || (lang !== "auto" && detectedLang && detectedLang !== lang)) {
+    throw Object.assign(new Error("Яндекс определил другой язык"), { code: "LANG_MISMATCH", detectedLang });
+  }
   const result = {
     audio: `${base}.ru.mp3`, subs: null, subsCount: 0,
     detectedLang, lively: Boolean(own.isLivelyVoice),
   };
 
-  onStatus("Скачиваем перевод");
-  writeFileSync(result.audio, await download(res.url, signal));
+  onStatus("Скачиваем перевод", -1);
+  await download(res.url, signal, result.audio, onStatus);
+  onStatus("Получаем русские субтитры", null);
 
   // Субтитры: Яндекс отдаёт оригинальные и переведённые (json, таймкоды в мс). Берём только русские:
   // раньше без русских брались первые попавшиеся — в видео ложились английские с подписью «Русские»
@@ -160,18 +204,23 @@ export async function translate(url, duration, base, onStatus, signal, { lively 
   try {
     let url = null;
     for (const pause of SUBS_RETRY) {
-      if (pause) await sleep(pause, signal);
-      const subs = await client.getSubtitles({ videoData, requestLang: lang === "auto" ? (detectedLang ?? "en") : lang })
+      if (pause) {
+        onStatus(`Ждём субтитры · проверим через ${pause / 1000} с`);
+        await sleep(pause, signal);
+      }
+      const subs = await client.getSubtitles({ videoData, fetchOpts: { signal }, requestLang: lang === "auto" ? (detectedLang ?? "en") : lang })
         .catch(() => ({ subtitles: [] })); // сбой запроса — как «ещё не готовы»
       const pick = subs.subtitles.find((s) => s.translatedLanguage === "ru" && s.translatedUrl);
       url = pick?.translatedUrl ?? subs.subtitles.find((s) => s.language === "ru")?.url;
       if (url) break;
     }
     if (url) {
-      const raw = await (await fetch(url, { signal })).json();
+      const timeout = AbortSignal.timeout(30_000);
+      const raw = await (await fetch(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout })).json();
       const lines = raw.subtitles ?? [];
       const ts = (ms) => new Date(ms).toISOString().slice(11, 23).replace(".", ",");
-      writeFileSync(`${base}.ru.srt`, lines.map((s, i) =>
+      if (!lines.length) throw new Error("Пустые субтитры");
+      await writeFile(`${base}.ru.srt`, lines.map((s, i) =>
         `${i + 1}\n${ts(s.startMs)} --> ${ts(s.startMs + s.durationMs)}\n${s.text}\n`).join("\n"));
       result.subs = `${base}.ru.srt`;
       result.subsCount = lines.length;
@@ -179,5 +228,6 @@ export async function translate(url, duration, base, onStatus, signal, { lively 
   } catch {
     // без субтитров перевод всё равно полезен
   }
+  signal?.throwIfAborted();
   return result;
 }
